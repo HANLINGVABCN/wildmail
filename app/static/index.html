@@ -40,23 +40,24 @@
   ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.28); border-radius: 999px; }
   ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.45); }
   .hidden { display: none !important; }
-  button {
+  button, a.btn-link {
     cursor: pointer; border: 1px solid #d5deeb; background: #fff; color: var(--text);
     padding: 7px 13px; border-radius: 8px; font-size: 13px; font-weight: 500;
     display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    transition: all .15s ease; white-space: nowrap;
+    transition: all .15s ease; white-space: nowrap; text-decoration: none;
   }
-  button:hover { background: #f8fafc; border-color: #bcc8da; }
+  button:hover, a.btn-link:hover { background: #f8fafc; border-color: #bcc8da; }
   button:disabled { opacity: .55; cursor: not-allowed; }
-  .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-  .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+  .btn-primary, a.btn-link.btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .btn-primary:hover, a.btn-link.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
   .btn-success { background: var(--success); color: #fff; border-color: var(--success); }
   .btn-success:hover { background: #15803d; }
   .btn-danger { background: #fff; color: var(--danger); border-color: #fecaca; }
   .btn-danger:hover { background: var(--danger-soft); }
   .btn-ghost { background: transparent; border-color: transparent; }
   .btn-ghost:hover { background: #eef2f7; }
-  .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+  .btn-sm, a.btn-link.btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+  a.nav-item, a.subtab, a.dom-pill, a.wm-folder { text-decoration: none; }
 
   input, select, textarea {
     width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px;
@@ -151,6 +152,52 @@
   }
   .subtab:hover { color: var(--text); }
   .subtab.active { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+
+  /* Intuitive DNS Cards */
+  .dns-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 13px 16px; border-radius: 11px; margin-bottom: 14px;
+    background: #f8fafc; border: 1px solid var(--border);
+  }
+  .dns-banner.all-ok { background: var(--success-soft); border-color: #bbf7d0; }
+  .dns-banner.has-err { background: var(--warn-soft); border-color: #fde68a; }
+  .dns-banner-title { font-weight: 700; font-size: 14px; color: var(--text); }
+  .dns-banner-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .dns-cards { display: flex; flex-direction: column; gap: 10px; }
+  .dns-card {
+    border: 1px solid var(--border); border-radius: 11px; background: #fff; overflow: hidden;
+    transition: border-color .15s;
+  }
+  .dns-card.ok { border-left: 4px solid var(--success); }
+  .dns-card.err { border-left: 4px solid var(--danger); border-color: #fecaca; }
+  .dns-card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 10px 14px; background: #fafbfd; border-bottom: 1px solid #eef2f7;
+  }
+  .dns-type-pill {
+    display: inline-flex; align-items: center; justify-content: center; min-width: 44px;
+    padding: 2px 9px; border-radius: 6px; font-size: 12px; font-weight: 700;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .dns-type-A { background: #f3e8ff; color: #7e22ce; }
+  .dns-type-MX { background: #dbeafe; color: #1d4ed8; }
+  .dns-type-TXT { background: #ccfbf1; color: #0f766e; }
+  .dns-grid { display: grid; grid-template-columns: minmax(220px, 0.95fr) minmax(0, 1.85fr); gap: 12px; padding: 12px 14px; }
+  @media (max-width: 760px) { .dns-grid { grid-template-columns: 1fr; gap: 10px; } }
+  .dns-kv-label { font-size: 11.5px; font-weight: 600; color: var(--muted); margin-bottom: 5px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .dns-kv-box {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+    background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px;
+  }
+  .dns-kv-val {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px;
+    color: var(--text); word-break: break-all; line-height: 1.5; flex: 1; min-width: 0;
+  }
+  .dns-err-bar {
+    padding: 8px 14px; background: var(--danger-soft); border-top: 1px solid #fecaca;
+    color: #991b1b; font-size: 12.5px;
+  }
 
   /* Domain Table Row */
   .dom-row { cursor: pointer; transition: background .12s; }
@@ -496,12 +543,12 @@
       <span>📮 WildMail</span>
       <button class="btn-sm mobile-only" style="background:rgba(255,255,255,.1);color:#fff;border:none;padding:4px 9px;min-height:28px;" onclick="closeMobileSidebar()">✕</button>
     </div>
-    <div class="nav-item active" data-tab="webmail" onclick="switchTab('webmail')">
+    <a class="nav-item active" data-tab="webmail" href="#/webmail">
       <span>📬 网页邮箱</span><span id="nav-unread" class="nav-badge hidden">0</span>
-    </div>
-    <div class="nav-item" data-tab="domains" onclick="switchTab('domains')"><span>🌐 域名管理</span></div>
-    <div class="nav-item" data-tab="cloudflare" onclick="switchTab('cloudflare')"><span>☁️ Cloudflare 与体检</span></div>
-    <div class="nav-item" data-tab="security" onclick="switchTab('security')"><span>⚙️ 设置与安全</span></div>
+    </a>
+    <a class="nav-item" data-tab="domains" href="#/domains"><span>🌐 域名管理</span></a>
+    <a class="nav-item" data-tab="cloudflare" href="#/cloudflare"><span>☁️ Cloudflare 与体检</span></a>
+    <a class="nav-item" data-tab="security" href="#/security"><span>⚙️ 设置与安全</span></a>
     <div class="sidebar-foot">
       <div id="sb-user" style="margin-bottom:8px;">管理员</div>
       <button class="btn-sm" style="width:100%;background:rgba(255,255,255,.1);color:#fff;border-color:rgba(255,255,255,.16)" onclick="doLogout()">退出登录</button>
@@ -542,8 +589,8 @@
         <h3>尚未添加任何邮局域名</h3>
         <p class="muted">请先在「域名管理」中添加你的域名，或在「Cloudflare 与体检」中绑定 Cloudflare 后一键同步 DNS。</p>
         <div class="row-inline">
-          <button class="btn-primary" onclick="switchTab('domains')">前往域名管理</button>
-          <button onclick="switchTab('cloudflare')">绑定 Cloudflare</button>
+          <a class="btn-link btn-primary" href="#/domains">前往域名管理</a>
+          <a class="btn-link" href="#/cloudflare">绑定 Cloudflare</a>
         </div>
       </div>
 
@@ -596,11 +643,9 @@
             <table id="domains-table">
               <thead>
                 <tr>
-                  <th>邮局域名</th>
-                  <th>邮局主机 (MX)</th>
-                  <th>收发与转发规则</th>
-                  <th>TLS 证书</th>
-                  <th style="text-align:right;">操作</th>
+                  <th>域名</th>
+                  <th style="width:180px;">状态</th>
+                  <th style="text-align:right;width:130px;">操作</th>
                 </tr>
               </thead>
               <tbody id="domains-tbody"></tbody>
@@ -614,7 +659,7 @@
         <div class="page-head">
           <div class="row-inline" style="gap:8px;">
             <button class="menu-toggle-btn" onclick="toggleMobileSidebar()" aria-label="打开菜单">☰</button>
-            <button onclick="closeDomainDetail()">← 返回</button>
+            <a class="btn-link" href="#/domains">← 返回</a>
             <h1 id="dd-title" style="margin-left:2px;"></h1>
             <span id="dd-badges" class="row-inline" style="gap:6px;"></span>
           </div>
@@ -626,10 +671,10 @@
 
         <div class="card" style="padding-top:6px;">
           <div class="subtabs">
-            <div class="subtab active" data-sub="rules" onclick="switchDomainSubtab('rules')">⚙️ 收发规则与转发</div>
-            <div class="subtab" data-sub="dns" onclick="switchDomainSubtab('dns')">📋 DNS 记录与检测</div>
-            <div class="subtab" data-sub="tls" onclick="switchDomainSubtab('tls')">🔒 TLS 证书</div>
-            <div class="subtab" data-sub="accounts" onclick="switchDomainSubtab('accounts')">👤 该域邮箱账号</div>
+            <a class="subtab active" data-sub="rules" id="dtab-rules" href="#/domains">⚙️ 收发规则与转发</a>
+            <a class="subtab" data-sub="dns" id="dtab-dns" href="#/domains">📋 DNS 记录与检测</a>
+            <a class="subtab" data-sub="tls" id="dtab-tls" href="#/domains">🔒 TLS 证书</a>
+            <a class="subtab" data-sub="accounts" id="dtab-accounts" href="#/domains">👤 该域邮箱账号</a>
           </div>
 
           <!-- Subtab 1: Rules & Forwarding -->
@@ -656,30 +701,20 @@
             </div>
           </div>
 
-          <!-- Subtab 2: Full DNS Records & Auto Verification -->
+          <!-- Subtab 2: Intuitive DNS Cards & Auto Verification -->
           <div id="dsub-dns" class="hidden">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
-              <div id="dd-dns-summary" class="muted">加载中...</div>
+            <div id="dd-dns-banner" class="dns-banner">
+              <div>
+                <div id="dd-dns-summary" class="dns-banner-title">加载 DNS 记录中...</div>
+                <div id="dd-dns-sub" class="dns-banner-sub">已绑定 Cloudflare 可直接一键同步；手动配置请按下方每张卡片的「名称」和「记录值」逐条填入（A 记录务必灰云关闭代理）</div>
+              </div>
               <div class="row-inline">
                 <button class="btn-primary btn-sm" id="btn-dd-sync-cf" onclick="syncCurrentDomainCF()">☁️ 一键同步到 Cloudflare</button>
-                <button class="btn-success btn-sm" id="btn-dd-check-dns" onclick="checkCurrentDomainDNS()">🔍 自动检测全部 DNS</button>
-                <button class="btn-sm" onclick="copyAllCurrentDNS()">📋 复制全部记录</button>
+                <button class="btn-success btn-sm" id="btn-dd-check-dns" onclick="checkCurrentDomainDNS()">🔍 自动检测状态</button>
+                <button class="btn-sm" onclick="copyAllCurrentDNS()">📋 复制全部</button>
               </div>
             </div>
-            <div class="table-wrap">
-              <table id="dns-records-table">
-                <thead>
-                  <tr>
-                    <th style="width:190px;">用途说明</th>
-                    <th style="width:74px;">类型</th>
-                    <th style="width:230px;">完整域名 / 主机记录</th>
-                    <th>完整记录值 (Content)</th>
-                    <th style="width:165px;">检测状态</th>
-                  </tr>
-                </thead>
-                <tbody id="dd-dns-tbody"></tbody>
-              </table>
-            </div>
+            <div id="dd-dns-cards" class="dns-cards"></div>
           </div>
 
           <!-- Subtab 3: TLS Certificate -->
@@ -800,9 +835,9 @@
         </div>
 
         <div class="subtabs" style="margin-bottom:12px;">
-          <div class="subtab active" data-aisub="mcp" onclick="switchAiSubtab('mcp')">🔌 MCP 一键接入（推荐）</div>
-          <div class="subtab" data-aisub="http" onclick="switchAiSubtab('http')">🌐 HTTP REST API 示例</div>
-          <div class="subtab" data-aisub="skill" onclick="switchAiSubtab('skill')">🛠️ 通用 Agent Skill / CLI</div>
+          <a class="subtab active" data-aisub="mcp" href="#/security/mcp">🔌 MCP 一键接入（推荐）</a>
+          <a class="subtab" data-aisub="http" href="#/security/http">🌐 HTTP REST API 示例</a>
+          <a class="subtab" data-aisub="skill" href="#/security/skill">🛠️ 通用 Agent Skill / CLI</a>
         </div>
 
         <div id="aisub-mcp">
@@ -1040,7 +1075,13 @@ async function enterApp() {
   document.getElementById('view-app').classList.remove('hidden');
   document.getElementById('sb-user').textContent = `👤 ${S.status.username}${S.status.totp_enabled ? ' · 2FA' : ''}`;
   await refreshCoreData();
-  switchTab(S.domains.length === 0 ? 'domains' : 'webmail');
+  if (!window._wmHashBound) {
+    window._wmHashBound = true;
+    window.addEventListener('hashchange', () => {
+      if (S.status && S.status.authenticated) applyRouteFromHash();
+    });
+  }
+  await applyRouteFromHash();
   clearInterval(S.pollTimer);
   S.pollTimer = setInterval(() => {
     if (S.activeTab === 'webmail' && S.mailboxes.length && document.getElementById('compose-modal').classList.contains('hidden')) {
@@ -1090,7 +1131,17 @@ function setMobileReading(on) {
 }
 function closeMobileReading() { setMobileReading(false); }
 
+function navigateHash(hashPath) {
+  const target = hashPath.startsWith('#') ? hashPath : ('#' + hashPath);
+  if (location.hash === target) applyRouteFromHash();
+  else location.hash = target;
+}
+
 function switchTab(tab) {
+  navigateHash('#/' + tab);
+}
+
+function activateTabChrome(tab) {
   S.activeTab = tab;
   closeMobileSidebar();
   setMobileReading(false);
@@ -1099,13 +1150,63 @@ function switchTab(tab) {
   ['webmail','domains','cloudflare','security'].forEach(t => document.getElementById('tab-' + t).classList.toggle('hidden', t !== tab));
   const fab = document.getElementById('mobile-fab-compose');
   if (fab) fab.classList.toggle('hidden', tab !== 'webmail' || !S.mailboxes.length);
-  if (tab === 'webmail') loadWebmail();
-  if (tab === 'domains') {
-    if (S.selectedDomain && S.domains.some(d => d.domain === S.selectedDomain)) openDomainDetail(S.selectedDomain, S.selectedDomainSubtab);
-    else { S.selectedDomain = ''; renderDomainsList(); }
+}
+
+async function applyRouteFromHash() {
+  const raw = (location.hash || '').replace(/^#\/?/, '').trim();
+  const parts = raw ? raw.split('/').map(p => decodeURIComponent(p)) : [];
+  const top = parts[0] || (S.domains.length === 0 ? 'domains' : 'webmail');
+
+  if (!raw) {
+    history.replaceState(null, '', '#/' + top);
   }
-  if (tab === 'cloudflare') { loadHealth(); loadCFConfig(); }
-  if (tab === 'security') loadSecurityTab();
+
+  if (top === 'webmail') {
+    activateTabChrome('webmail');
+    if (parts[1]) {
+      const dom = parts[1];
+      if (dom === 'all' || S.domains.some(d => d.domain === dom)) {
+        if (S.activeDomain !== dom) {
+          S.activeDomain = dom;
+          S.activeMailboxFilter = '';
+          S.activeMsg = null;
+        }
+      }
+    }
+    if (parts[2]) S.activeFolderRole = parts[2];
+    await loadWebmail(S.activeFolderRole || 'inbox');
+    return;
+  }
+
+  if (top === 'domains') {
+    activateTabChrome('domains');
+    const dom = parts[1] || '';
+    const sub = parts[2] || 'rules';
+    if (dom) {
+      await openDomainDetail(dom, ['rules','dns','tls','accounts'].includes(sub) ? sub : 'rules', true);
+    } else {
+      S.selectedDomain = '';
+      await renderDomainsList();
+    }
+    return;
+  }
+
+  if (top === 'cloudflare') {
+    activateTabChrome('cloudflare');
+    loadHealth();
+    loadCFConfig();
+    return;
+  }
+
+  if (top === 'security') {
+    activateTabChrome('security');
+    const aiSub = ['mcp','http','skill'].includes(parts[1]) ? parts[1] : 'mcp';
+    switchAiSubtab(aiSub);
+    loadSecurityTab();
+    return;
+  }
+
+  navigateHash('#/webmail');
 }
 
 /* ---------- Webmail (Unified Multi-Domain + Single-Domain) ---------- */
@@ -1125,18 +1226,19 @@ function renderDomainStrip() {
   if (!S.domains.length) { bar.classList.add('hidden'); return; }
   bar.classList.remove('hidden');
 
+  const curRole = encodeURIComponent(S.activeFolderRole || 'inbox');
   const allUnread = S.allUnread || 0;
-  let html = `<div class="dom-pill ${S.activeDomain==='all'?'active':''}" onclick="selectWebmailDomain('all')">
+  let html = `<a class="dom-pill ${S.activeDomain==='all'?'active':''}" href="#/webmail/all/${curRole}">
     <span>🌐 全部域名</span>
     ${allUnread > 0 ? `<span class="pill-cnt has-unread">${allUnread}</span>` : ''}
-  </div>`;
+  </a>`;
 
   for (const d of S.domains) {
     const st = (S.domainStats && S.domainStats[d.domain.toLowerCase()]) || { unread: 0, total: 0 };
-    html += `<div class="dom-pill ${S.activeDomain===d.domain?'active':''}" onclick="selectWebmailDomain('${esc(d.domain)}')">
+    html += `<a class="dom-pill ${S.activeDomain===d.domain?'active':''}" href="#/webmail/${encodeURIComponent(d.domain)}/${curRole}">
       <span>@${esc(d.domain)}</span>
       ${st.unread > 0 ? `<span class="pill-cnt has-unread">${st.unread}</span>` : (st.total > 0 ? `<span class="pill-cnt">${st.total}</span>` : '')}
-    </div>`;
+    </a>`;
   }
   pillsEl.innerHTML = html;
 
@@ -1153,17 +1255,6 @@ function renderDomainStrip() {
   }
   subWrap.classList.add('hidden');
   S.activeMailboxFilter = '';
-}
-
-function selectWebmailDomain(dom) {
-  S.activeDomain = dom;
-  S.activeMailboxFilter = '';
-  S.activeMsg = null;
-  document.getElementById('wm-detail-pane').innerHTML = `<div style="padding:64px 24px;text-align:center;color:var(--muted);">
-    <div style="font-size:34px;margin-bottom:8px;">📭</div>
-    <div>已切换至 <strong>${dom==='all'?'全部域名':esc(dom)}</strong>，点击左侧邮件查看正文</div>
-  </div>`;
-  loadWebmail(S.activeFolderRole || 'inbox');
 }
 
 function selectMailboxFilter(mbEmail) {
@@ -1205,13 +1296,14 @@ async function loadWebmail(roleOverride, silent=false) {
     nb.classList.toggle('hidden', S.allUnread <= 0);
     document.title = S.allUnread > 0 ? `(${S.allUnread}) WildMail · 泛子域自建邮局` : 'WildMail · 泛子域自建邮局';
 
+    const domEnc = encodeURIComponent(S.activeDomain || 'all');
     document.getElementById('wm-folders').innerHTML = S.folders.map(f => {
       const roleKey = f.role || f.id;
       const isAct = (f.role && f.role === S.activeFolderRole) || (!f.role && f.id === S.activeFolderRole);
-      return `<div class="wm-folder ${isAct?'active':''}" onclick="loadWebmail('${esc(roleKey)}')">
+      return `<a class="wm-folder ${isAct?'active':''}" href="#/webmail/${domEnc}/${encodeURIComponent(roleKey)}">
         <span>${esc(ROLE_NAMES[f.role]||('📁 '+f.name))}</span>
         ${f.unreadEmails>0?`<span class="badge badge-blue">${f.unreadEmails}</span>`:`<span class="muted" style="font-size:11px;">${f.totalEmails||''}</span>`}
-      </div>`;
+      </a>`;
     }).join('');
 
     const curF = S.folders.find(f => (f.role || f.id) === S.activeFolderRole);
@@ -1531,8 +1623,11 @@ function findCertForHost(host) {
 
 function openAddDomainModal() {
   document.getElementById('ad-domain').value = '';
-  document.getElementById('ad-host').value = '';
-  delete document.getElementById('ad-host').dataset.touched;
+  const sharedHost = S.domains.length ? S.domains[0].mail_hostname : '';
+  const h = document.getElementById('ad-host');
+  h.value = sharedHost;
+  delete h.dataset.touched;
+  h.oninput = () => { h.dataset.touched = '1'; };
   document.getElementById('ad-local').value = 'admin';
   document.getElementById('ad-pass').value = '';
   document.getElementById('ad-fwd').value = '';
@@ -1541,7 +1636,9 @@ function openAddDomainModal() {
 function autoFillMailHost() {
   const dom = document.getElementById('ad-domain').value.trim().toLowerCase();
   const h = document.getElementById('ad-host');
-  if (!h.dataset.touched) h.value = dom ? `mail.${dom}` : '';
+  if (!h.dataset.touched) {
+    h.value = S.domains.length ? S.domains[0].mail_hostname : (dom ? `mail.${dom}` : '');
+  }
 }
 
 async function doAddDomain() {
@@ -1566,7 +1663,7 @@ async function doAddDomain() {
     toast(`域名 ${dom} 创建成功`);
     closeModal('add-domain-modal');
     await refreshCoreData();
-    openDomainDetail(dom, 'dns');
+    navigateHash(`#/domains/${encodeURIComponent(dom)}/dns`);
   } catch (e) { toast(e.message, 'err'); }
   finally { btn.disabled = false; btn.textContent = '🚀 创建并进入该域管理'; }
 }
@@ -1577,45 +1674,35 @@ async function renderDomainsList() {
   document.getElementById('domain-detail-view').classList.add('hidden');
   const tb = document.getElementById('domains-tbody');
   if (!S.domains.length) {
-    tb.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:36px;" class="muted">尚未添加任何邮局域名，请点击右上角「➕ 添加域名」</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="3" style="text-align:center;padding:36px;" class="muted">尚未添加任何邮局域名，请点击右上角「➕ 添加域名」</td></tr>`;
     return;
   }
   tb.innerHTML = S.domains.map(d => {
     const cert = findCertForHost(d.mail_hostname);
-    const certHtml = cert ? `<span class="badge badge-ok">🔒 有效至 ${esc((cert.not_after||'').slice(0,10))}</span>` : `<span class="badge badge-warn">未签发</span>`;
-    const tags = [
-      d.catchall_enabled ? '<span class="badge badge-blue">根域收</span>' : '',
-      d.wildcard_subdomain_enabled ? '<span class="badge badge-blue">泛子域收</span>' : '',
-      d.wildcard_send_enabled ? '<span class="badge badge-ok">任意发+DKIM</span>' : '',
-      (d.forward_enabled && d.forward_to) ? `<span class="badge badge-gray">转发→${esc(d.forward_to)}</span>` : '',
-    ].filter(Boolean).join(' ');
-    return `<tr class="dom-row" onclick="openDomainDetail('${esc(d.domain)}','rules')">
-      <td>
-        <div style="font-weight:700;font-size:14px;color:var(--primary);">${esc(d.domain)}</div>
-        <div class="muted" style="font-size:12px;">兜底收件箱：${esc(d.catchall_target)}</div>
+    const statusHtml = cert
+      ? `<span class="badge badge-ok">🔒 已就绪</span>`
+      : `<span class="badge badge-warn">⚠️ 待签发证书</span>`;
+    const href = `#/domains/${encodeURIComponent(d.domain)}/rules`;
+    return `<tr class="dom-row" onclick="navigateHash('${href}')">
+      <td style="vertical-align:middle;">
+        <a href="${href}" onclick="event.stopPropagation()" style="font-weight:700;font-size:15px;color:var(--text);text-decoration:none;">🌐 ${esc(d.domain)}</a>
       </td>
-      <td><code>${esc(d.mail_hostname)}</code></td>
-      <td><div class="row-inline" style="gap:5px;">${tags || '<span class="muted">未开启</span>'}</div></td>
-      <td>${certHtml}</td>
-      <td class="actions-cell" onclick="event.stopPropagation()">
-        <button class="btn-primary btn-sm" onclick="openDomainDetail('${esc(d.domain)}','rules')">管理</button>
-        <button class="btn-sm" onclick="openDomainDetail('${esc(d.domain)}','dns')">DNS</button>
-        <button class="btn-sm" onclick="quickTestSend('${esc(d.domain)}')">测试发信</button>
-        <button class="btn-danger btn-sm" onclick="delDomain('${esc(d.domain)}')">删除</button>
+      <td style="vertical-align:middle;">${statusHtml}</td>
+      <td class="actions-cell" style="vertical-align:middle;" onclick="event.stopPropagation()">
+        <a class="btn-link btn-primary btn-sm" href="${href}">进入管理 →</a>
       </td>
     </tr>`;
   }).join('');
 }
 
-function closeDomainDetail() {
-  S.selectedDomain = '';
-  renderDomainsList();
-}
-
-async function openDomainDetail(domain, subtab='rules') {
+async function openDomainDetail(domain, subtab='rules', fromRouter=false) {
+  if (!fromRouter) {
+    navigateHash(`#/domains/${encodeURIComponent(domain)}/${subtab}`);
+    return;
+  }
   await refreshCoreData();
   const d = S.domains.find(x => x.domain === domain);
-  if (!d) { closeDomainDetail(); return; }
+  if (!d) { navigateHash('#/domains'); return; }
   S.selectedDomain = domain;
   S.selectedDomainSubtab = subtab;
 
@@ -1623,6 +1710,12 @@ async function openDomainDetail(domain, subtab='rules') {
   document.getElementById('domain-detail-view').classList.remove('hidden');
   document.getElementById('dd-title').textContent = `🌐 ${d.domain}`;
   document.querySelectorAll('.dd-dom-txt').forEach(el => el.textContent = d.domain);
+
+  const encDom = encodeURIComponent(d.domain);
+  ['rules','dns','tls','accounts'].forEach(k => {
+    const el = document.getElementById('dtab-' + k);
+    if (el) el.href = `#/domains/${encDom}/${k}`;
+  });
 
   const cert = findCertForHost(d.mail_hostname);
   document.getElementById('dd-badges').innerHTML = `
@@ -1672,41 +1765,79 @@ async function saveCurrentDomainRules() {
       }),
     });
     toast('收发规则与转发配置已保存生效');
-    await openDomainDetail(dom, 'rules');
+    await openDomainDetail(dom, 'rules', true);
   } catch (e) { toast(e.message, 'err'); }
   finally { btn.disabled = false; btn.textContent = '💾 保存规则并立即生效'; }
 }
 
 function renderCurrentDNSTable(records, verified=false) {
   S.currentDnsRecords = records || [];
+  const banner = document.getElementById('dd-dns-banner');
   const summary = document.getElementById('dd-dns-summary');
-  const allOk = verified && records.every(r => r.ok);
-  summary.innerHTML = verified
-    ? (allOk ? `<span class="badge badge-ok">✅ 全部 ${records.length} 条 DNS 记录检测通过</span>` : `<span class="badge badge-warn">⚠️ ${records.filter(r=>r.ok).length}/${records.length} 条通过，请修正未通过项或点击一键同步 Cloudflare</span>`)
-    : `共 ${records.length} 条必需记录（含 RSA 与 Ed25519 双 DKIM，已接入 Cloudflare 可直接一键同步）`;
+  const sub = document.getElementById('dd-dns-sub');
+  const okCount = records.filter(r => r.ok).length;
+  const allOk = verified && records.length > 0 && okCount === records.length;
 
-  document.getElementById('dd-dns-tbody').innerHTML = records.map(r => `<tr>
-    <td><strong>${esc(r.label)}</strong></td>
-    <td><code>${esc(r.type)}</code>${r.priority!==null&&r.priority!==undefined?`<div class="muted">优先级 ${r.priority}</div>`:''}</td>
-    <td>
-      <div><code>${esc(r.fqdn)}</code> <button class="btn-sm" onclick="copyText('${esc(r.fqdn)}')">复制</button></div>
-      ${r.host_rel !== r.fqdn ? `<div class="muted" style="margin-top:4px;">相对主机名：<code>${esc(r.host_rel)}</code> <button class="btn-sm" onclick="copyText('${esc(r.host_rel)}')">复制</button></div>` : ''}
-    </td>
-    <td>
-      <div class="code-block-cell">${esc(r.content)}</div>
-      <div style="margin-top:5px;"><button class="btn-sm" onclick="copyText('${esc(r.content)}')">复制记录值</button></div>
-    </td>
-    <td>
-      ${verified
-        ? (r.ok ? '<span class="badge badge-ok">✅ 通过</span>' : `<span class="badge badge-err">❌ 未通过</span><div class="muted" style="margin-top:5px;">${esc(r.hint)}</div>`)
-        : '<span class="muted">未检测</span>'}
-    </td>
-  </tr>`).join('');
+  banner.className = 'dns-banner' + (verified ? (allOk ? ' all-ok' : ' has-err') : '');
+  if (verified) {
+    summary.textContent = allOk
+      ? `✅ 全部 ${records.length} 条 DNS 记录均已生效`
+      : `⚠️ 已生效 ${okCount} / ${records.length} 条，还有 ${records.length - okCount} 条待修正`;
+    sub.textContent = allOk
+      ? '收信、泛子域、SPF、双 DKIM 与 DMARC 均配置正确，可正常收发邮件。'
+      : '请检查下方标红的卡片，或直接点击「一键同步到 Cloudflare」自动补齐。';
+  } else {
+    summary.textContent = `共 ${records.length} 条必需 DNS 记录（含 RSA + Ed25519 双 DKIM）`;
+    sub.textContent = '已绑定 Cloudflare 点右侧「一键同步」即可；手动配置请按下方每张卡片的「名称」和「记录值」逐条添加（A 记录请保持灰云）。';
+  }
+
+  document.getElementById('dd-dns-cards').innerHTML = records.map(r => {
+    const tCls = `dns-type-${r.type === 'A' ? 'A' : (r.type === 'MX' ? 'MX' : 'TXT')}`;
+    const cardCls = verified ? (r.ok ? 'ok' : 'err') : '';
+    const statusBadge = verified
+      ? (r.ok ? '<span class="badge badge-ok">✅ 已生效</span>' : '<span class="badge badge-err">❌ 未生效</span>')
+      : '<span class="badge badge-gray">未检测</span>';
+    const prioHtml = (r.priority !== null && r.priority !== undefined)
+      ? `<span class="badge badge-gray">优先级 ${r.priority}</span>` : '';
+    const nameToFill = r.host_rel || r.fqdn;
+    return `<div class="dns-card ${cardCls}">
+      <div class="dns-card-head">
+        <div class="row-inline" style="gap:8px;">
+          <span class="dns-type-pill ${tCls}">${esc(r.type)}</span>
+          <strong style="font-size:13.5px;">${esc(r.label)}</strong>
+          ${prioHtml}
+        </div>
+        ${statusBadge}
+      </div>
+      <div class="dns-grid">
+        <div>
+          <div class="dns-kv-label">
+            <span>名称 / 主机记录（填到 DNS 后台）</span>
+          </div>
+          <div class="dns-kv-box">
+            <div class="dns-kv-val">${esc(nameToFill)}</div>
+            <button class="btn-sm" onclick="copyText('${esc(nameToFill)}')">复制</button>
+          </div>
+          ${r.fqdn && r.fqdn !== nameToFill ? `<div class="muted" style="font-size:11.5px;margin-top:4px;">完整域名：<code>${esc(r.fqdn)}</code></div>` : ''}
+        </div>
+        <div>
+          <div class="dns-kv-label">
+            <span>记录值 / 目标内容（完整内容）</span>
+          </div>
+          <div class="dns-kv-box">
+            <div class="dns-kv-val">${esc(r.content)}</div>
+            <button class="btn-sm" onclick="copyText('${esc(r.content)}')">复制</button>
+          </div>
+        </div>
+      </div>
+      ${verified && !r.ok && r.hint ? `<div class="dns-err-bar">⚠️ 检测提示：${esc(r.hint)}</div>` : ''}
+    </div>`;
+  }).join('');
 }
 
 async function loadCurrentDomainDNS() {
   const dom = S.selectedDomain; if (!dom) return;
-  document.getElementById('dd-dns-tbody').innerHTML = '<tr><td colspan="5" class="muted">加载完整 DNS 记录中...</td></tr>';
+  document.getElementById('dd-dns-cards').innerHTML = '<div class="muted" style="padding:16px;">正在加载完整 DNS 记录...</div>';
   try {
     const r = await api(`/api/domains/${encodeURIComponent(dom)}/dns`);
     renderCurrentDNSTable(r.records, false);
@@ -1721,7 +1852,7 @@ async function checkCurrentDomainDNS() {
     renderCurrentDNSTable(r.records, true);
     toast(r.all_ok ? `${dom} 全部 ${r.records.length} 条 DNS 检测通过！` : `${dom} 有部分记录未通过`, r.all_ok ? 'ok' : 'info');
   } catch (e) { toast(e.message, 'err'); }
-  finally { btn.disabled = false; btn.textContent = '🔍 自动检测全部 DNS'; }
+  finally { btn.disabled = false; btn.textContent = '🔍 自动检测状态'; }
 }
 
 async function syncCurrentDomainCF() {
@@ -1887,7 +2018,7 @@ async function delDomain(domain) {
     await api(`/api/domains/${encodeURIComponent(domain)}`, { method: 'DELETE' });
     toast(`已删除 ${domain}`);
     S.selectedDomain = '';
-    await renderDomainsList();
+    navigateHash('#/domains');
   } catch (e) { toast(e.message, 'err'); }
 }
 
