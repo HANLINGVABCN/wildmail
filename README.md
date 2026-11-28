@@ -1,39 +1,76 @@
 # WildMail — 全中文开箱即用泛子域自建邮局
 
-基于 **Stalwart Mail Server v1.x**（后台邮件引擎）+ **WildMail 全中文管理面板、泛子域网页邮箱、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），开箱即用，无需额外补丁脚本。
+基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），一键部署，打开网页直接登录。
+
+---
+
+## 一键部署（装完直接登录）
+
+在全新 Linux VPS（Debian / Ubuntu，root 权限）里，**复制下面 1 条命令**，把 `<你的GitHub_Token>`、`admin`、`你的密码`、`8080` 换成你自己的就行（会自动装 Docker、拉代码、配端口、建管理员并启动）：
+
+```bash
+curl -fsSL -H "Authorization: token <你的GitHub_Token>" \
+  https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh \
+  | bash -s -- --token <你的GitHub_Token> --user admin --pass 你的密码 --port 80
+```
+
+> 如果已经把项目目录传到服务器上了，直接进目录运行：
+> ```bash
+> bash install.sh --user admin --pass 你的密码 --port 80
+> ```
+
+跑完后终端会直接打印访问地址和账号密码，打开 `http://<你的VPS公网IP>:<端口>` **直接登录**即可（不用再走初始化向导，后续可在「设置与安全」随时开启 2FA）。
+
+### 一键脚本常用参数
+
+| 参数 | 说明 | 默认值 |
+| --- | --- | --- |
+| `--user` / `-u` | 网页登录管理员账号（至少 2 位） | `admin` |
+| `--pass` / `-p` | 网页登录管理员密码（至少 6 位，不填会自动随机生成并打印） | 自动生成 |
+| `--port` / `-P` | 网页管理面板端口（如 `80`、`8080`、`9000`） | `80` |
+| `--token` / `-t` | GitHub Token（私人仓库一键拉取代码时使用） | 无 |
+| `--reset-pass` | 已有服务器上强制用 `--user` 和 `--pass` 重置管理员密码 | 关闭 |
+| `--disable-2fa` | 忘记验证器时紧急关闭管理员 2FA | 关闭 |
+| `--dir` / `-d` | 指定安装目录 | `/opt/wildmail` |
+
+### 日常维护命令
+
+```bash
+cd /opt/wildmail
+
+# 无损升级（保留全部邮件、账号与证书）
+git pull && docker compose up -d --build
+
+# 重启服务 / 查看日志
+docker compose restart
+docker compose logs -f --tail 100 wildmail
+```
+
+> ⚠️ 切勿执行 `docker compose down -v`，带 `-v` 会清空邮件、证书与配置数据卷。
+
+---
 
 ## 核心特性
 
-1. **首次初始化向导 + 2FA 二次验证**：部署后打开网页即可创建管理员账号密码并扫码绑定 TOTP 2FA。
+1. **一键部署直登 + 可选 2FA**：支持启动参数直接预设管理员账号、密码与网页端口，开箱直接登录；面板内可随时绑定/关闭 TOTP 2FA。
 2. **服务器发信环境自动体检**：一键检测公网 IPv4、出站 25 端口、PTR 反向解析与常见黑名单。
-3. **单域名独立管理 + Cloudflare 一键同步 & 并发检测**：
-   - 域名列表一域一行，点选进入单域名管理页（收发规则与转发 / 完整 DNS 记录与检测 / TLS 证书 / 该域邮箱账号）；
-   - 支持 Cloudflare API Token（推荐）与 Global API Key，自动写入全部必需记录（`A` 灰云、`MX`、`* MX`、`SPF`、`* SPF`、RSA + Ed25519 双 `DKIM`、`DMARC`），支持并发秒级验证。
+3. **极简域名列表 + 直观 DNS 卡片 + Cloudflare 一键同步**：
+   - 域名列表一域一行，点选进入单域名管理页（收发规则与转发 / 直观 DNS 卡片与并发验证 / TLS 证书 / 邮箱账号）；
+   - 支持 Cloudflare API Token（推荐）与 Global API Key，自动写入全部必需记录（`A` 灰云、`MX`、`* MX`、`SPF`、`* SPF`、RSA + Ed25519 双 `DKIM`、`DMARC`），并发秒级校验。
 4. **任意前缀 + 任意多级子域全收全发**：
    - 收信：`*@domain` 与 `*@*.domain` 全部自动汇入兜底主邮箱；
    - 发信：任意前缀与任意多级子域自由发信，自动使用主域密钥签发 DKIM 并归档至已发送；
    - 转发：支持按域名或按账号设置 Sieve 自动转发至外部邮箱（可选保留本地副本）。
-5. **自动 Let's Encrypt TLS 证书**：面板内一键申请与自动续期，覆盖 SMTPS (465)、Submission (587)、IMAPS (993)、IMAP (143)。
+5. **自动 Let's Encrypt TLS 证书**：多域名共用同一个邮局主机名，只需一张 TLS 证书即可覆盖全部域名（SMTPS 465 / Submission 587 / IMAPS 993 / IMAP 143）。
 6. **全中文网页邮箱（桌面端 & 安卓移动端适配）**：
-   - 桌面端与安卓端统一暗色侧边栏，支持「全部域名」跨域汇总与单域名即时切换；
-   - 发件人结构化控件（手填前缀 + 可选子域 + 固定已添加域名后缀下拉 + 一键随机生成）；
-   - 回复自动拆解并锁定原收件子域地址。
+   - 桌面端与安卓端统一暗色侧边栏，全站独立 Hash URL 路由（支持浏览器前进/后退与手机侧滑返回）；
+   - 支持「全部域名」跨域汇总与单域名切换，发件人结构化控件 + 回复自动锁定原收件子域。
 7. **全生态 AI 接入（内置 MCP Server + 跨全域名 HTTP API + 通用 Skill）**：
-   - **内置 Streamable HTTP MCP 服务端（`POST /mcp`）**：Antigravity / Claude Code / Cursor / Codex / n8n 直接配置 URL 与 Bearer Token 即可使用 6 个邮件工具，无需额外容器；
-   - **跨全域名 REST API（`/api/v1/*` & `/docs`）**：所有查信/读信/操作/验证码提取接口默认覆盖**全部已托管域名**（绝不仅限首个主邮箱），同时支持 `Authorization: Bearer` 与 `X-API-Key` 鉴权、一键提取验证码（支持轮询等待）、JSON Base64 附件及随机发件地址生成；
+   - **内置 Streamable HTTP MCP 服务端（`POST /mcp`）**：Antigravity / Claude Code / Cursor / Codex / n8n 直接配置 URL 与 Bearer Token 即可使用 6 个邮件工具；
+   - **跨全域名 REST API（`/api/v1/*` & `/docs`）**：所有查信/读信/操作/验证码提取接口默认覆盖全部已托管域名，支持 `Authorization: Bearer` 与 `X-API-Key` 鉴权、验证码轮询等待、Base64 附件与随机发件地址；
    - **通用 Agent Skill**：仓库内自带 `integrations/wildmail-skill/`（含 `SKILL.md` 与零依赖 `wildmail_cli.py`）。
 
-## 快速部署
-
-```bash
-# 1. 复制环境变量模板并修改密码与密钥
-cp .env.example .env
-
-# 2. 启动 2 容器服务
-docker compose up -d --build
-```
-
-启动后浏览器访问 `http://<服务器IP>` 完成中文初始化向导。
+---
 
 ## AI / MCP 接入示例
 
@@ -43,7 +80,7 @@ docker compose up -d --build
 {
   "mcpServers": {
     "wildmail": {
-      "url": "http://<你的服务器IP>/mcp",
+      "url": "http://<你的服务器IP>:<端口>/mcp",
       "headers": {
         "Authorization": "Bearer <你的API_TOKEN>"
       }
@@ -55,15 +92,14 @@ docker compose up -d --build
 或使用通用 Skill（`integrations/wildmail-skill/`）：
 
 ```bash
-export WILDMAIL_URL="http://<你的服务器IP>"
+export WILDMAIL_URL="http://<你的服务器IP>:<端口>"
 export WILDMAIL_TOKEN="<你的API_TOKEN>"
 python integrations/wildmail-skill/scripts/wildmail_cli.py code --wait 30
 ```
 
 ## 部署注意事项
 
-- **25 端口**：确保 VPS 放行入站与出站 `25` 端口（外网收发信必需），同时放行 `80 / 465 / 587 / 993` 端口且无其他邮局或 Web 服务冲突。
-- **Cloudflare 灰云**：`mail.<域名>` 的 A 记录必须保持 **仅 DNS（灰云）**，勿开橙云代理。
+- **25 端口**：确保 VPS 放行入站与出站 `25` 端口（外网收发信必需），同时放行 `465 / 587 / 993` 及你设定的网页端口。
+- **Cloudflare 灰云**：只有 **MX 记录指向的那一条邮局主机 A 记录** 必须保持灰云直连（仅 DNS）；其他专门用来进网页后台的域名可自由开小黄云。
 - **PTR 反向解析**：在 VPS 后台将 IPv4 的 rDNS 设为邮局主机名（如 `mail.yourdomain.com`）以提升外网投递送达率。
 - **内存与 Swap**：1GB 及以下内存服务器建议配置 1–2GB Swap。
-- **数据备份**：邮件、证书与配置持久化在 Docker 命名卷 `stalwart-etc`、`stalwart-var`、`panel-data` 中，升级请使用 `docker compose up -d --build`，**切勿执行 `docker compose down -v`**。

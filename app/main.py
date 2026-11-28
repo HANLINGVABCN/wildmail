@@ -33,6 +33,21 @@ STATIC_DIR = Path(__file__).parent / "static"
 @app.on_event("startup")
 def on_startup() -> None:
     db.init_db()
+    env_user = os.getenv("WILDMAIL_ADMIN_USER", "").strip()
+    env_pass = os.getenv("WILDMAIL_ADMIN_PASS", "")
+    force_reset = os.getenv("WILDMAIL_ADMIN_RESET", "").strip().lower() in ("1", "true", "yes")
+    disable_2fa = os.getenv("WILDMAIL_DISABLE_2FA", "").strip().lower() in ("1", "true", "yes")
+
+    if env_user and env_pass and (force_reset or not db.get_setting("admin_username")):
+        if len(env_user) >= 2 and len(env_pass) >= 6:
+            db.set_setting("admin_username", env_user)
+            db.set_setting("admin_password_hash", db.hash_password(env_pass))
+            if not db.get_secret_setting("totp_secret", ""):
+                db.set_secret_setting("totp_secret", pyotp.random_base32())
+            if db.get_setting("totp_enabled") is None or disable_2fa:
+                db.set_setting("totp_enabled", False)
+    elif disable_2fa and db.get_setting("admin_username"):
+        db.set_setting("totp_enabled", False)
 
 
 # ---------------- Helpers ----------------
