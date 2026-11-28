@@ -4,22 +4,31 @@
 
 ---
 
-## 一键部署（装完直接登录）
+## 一键部署（执行后依次填账号、密码、端口，装完直接登录）
 
-在全新 Linux VPS（Debian / Ubuntu，root 权限）里，**复制下面 1 条命令**，把 `<你的GitHub_Token>`、`admin`、`你的密码`、`8080` 换成你自己的就行（会自动装 Docker、拉代码、配端口、建管理员并启动）：
+在全新 Linux VPS（Debian / Ubuntu，root 权限）里粘贴下面这一行，把 `你的GitHub_Token` 换掉回车：
 
 ```bash
-curl -fsSL -H "Authorization: token <你的GitHub_Token>" \
-  https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh \
-  | bash -s -- --token <你的GitHub_Token> --user admin --pass 你的密码 --port 80
+T=你的GitHub_Token; curl -fsSL -H "Authorization: token $T" https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh | GH_TOKEN="$T" bash
 ```
 
-> 如果已经把项目目录传到服务器上了，直接进目录运行：
-> ```bash
-> bash install.sh --user admin --pass 你的密码 --port 80
-> ```
+运行后会依次问你 3 个问题（直接回车用默认值）：
+1. **网页登录账号**（默认 `admin`）
+2. **网页登录密码**（至少 6 位，直接回车自动随机生成）
+3. **网页端访问端口**（默认 `80`，可填 `8080` / `9000` 等任意端口）
 
-跑完后终端会直接打印访问地址和账号密码，打开 `http://<你的VPS公网IP>:<端口>` **直接登录**即可（不用再走初始化向导，后续可在「设置与安全」随时开启 2FA）。
+填完自动装 Docker、拉代码、配端口、建管理员并启动，最后终端直接打出网址和账号密码，**打开浏览器直接登录**即可。
+
+> 如果代码目录已经在服务器上了，直接运行：
+> ```bash
+> bash install.sh
+> ```
+>
+> 如果以后要重置管理员密码或强制关闭 2FA：
+> ```bash
+> bash install.sh --reset-pass
+> bash install.sh --disable-2fa
+> ```
 
 ### 一键脚本常用参数
 

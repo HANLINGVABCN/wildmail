@@ -2,15 +2,22 @@
 set -euo pipefail
 
 # WildMail 全自动一键部署脚本
-# 支持直接通过命令行参数预设：网页登录账号、登录密码、网页端口，部署完打开浏览器直接登录。
+# 运行后会依次询问：网页登录账号、登录密码、网页端端口，填完自动部署，打开浏览器直接登录。
 
 REPO="${WILDMAIL_REPO:-HANLINGVABCN/wildmail}"
 BRANCH="${WILDMAIL_BRANCH:-main}"
 INSTALL_DIR="${WILDMAIL_DIR:-/opt/wildmail}"
 DIR_EXPLICIT=0
-ADMIN_USER="${WILDMAIL_USER:-admin}"
+ADMIN_USER="${WILDMAIL_USER:-}"
 ADMIN_PASS="${WILDMAIL_PASS:-}"
-WEB_PORT="${WILDMAIL_PORT:-80}"
+WEB_PORT="${WILDMAIL_PORT:-}"
+USER_SET=0
+PASS_SET=0
+PORT_SET=0
+[[ -n "$ADMIN_USER" ]] && USER_SET=1
+[[ -n "$ADMIN_PASS" ]] && PASS_SET=1
+[[ -n "$WEB_PORT" ]] && PORT_SET=1
+
 GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
 PUBLIC_IP="${PUBLIC_IP:-}"
 RESET_PASS=0
@@ -21,29 +28,19 @@ usage() {
   cat <<'EOF'
 WildMail 一键部署脚本
 
-用法:
-  bash install.sh [参数]
+直接运行（推荐，运行后会依次询问账号、密码、网页端口）:
+  bash install.sh
 
-常用参数:
+可选参数（传了就不问对应项）:
   -u, --user <账号>       网页登录管理员账号（默认: admin）
-  -p, --pass <密码>       网页登录管理员密码（至少 6 位；留空则自动生成并打印）
-  -P, --port <端口>       网页管理面板端口（默认: 80，例如 8080 / 9000）
-  -t, --token <Token>     GitHub Token（从私人仓库一键拉取代码时需要）
-  -d, --dir <目录>        安装目录（默认: /opt/wildmail；若当前目录已是源码目录则直接使用）
-      --repo <owner/repo> 指定 GitHub 仓库（默认: HANLINGVABCN/wildmail）
-      --ip <IPv4>         手动指定服务器公网 IPv4（默认自动探测）
-      --reset-pass        重装/更新时强制用 --user 和 --pass 覆盖已有管理员账号密码
-      --disable-2fa       重置并关闭当前管理员的 2FA 二次验证
-      --wizard            不自动建号，改用网页首次初始化向导
-  -h, --help              显示此帮助信息
-
-示例（全新 VPS 一条命令部署并预设账号密码与端口）:
-  curl -fsSL -H "Authorization: token <GITHUB_TOKEN>" \
-    https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh \
-    | bash -s -- --token <GITHUB_TOKEN> --user admin --pass MyPass123 --port 8080
-
-示例（本地目录直接运行）:
-  bash install.sh --user admin --pass MyPass123 --port 8080
+  -p, --pass <密码>       网页登录管理员密码（至少 6 位；回车则自动生成）
+  -P, --port <端口>       网页管理面板端口（默认: 80）
+  -t, --token <Token>     GitHub Token（从私人仓库拉取代码时需要）
+  -d, --dir <目录>        安装目录（默认: /opt/wildmail）
+      --reset-pass        已有服务器上强制用新账号密码覆盖旧管理员
+      --disable-2fa       紧急关闭管理员 2FA 二次验证
+      --wizard            跳过自动建号，改用网页初始化向导
+  -h, --help              显示帮助
 EOF
 }
 
@@ -54,27 +51,27 @@ err()  { printf '\033[1;31m[  错误  ]\033[0m %s\n' "$*" >&2; exit 1; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -u|--user)       ADMIN_USER="${2:-}"; shift 2 ;;
-    --user=*)        ADMIN_USER="${1#*=}"; shift ;;
-    -p|--pass|--password) ADMIN_PASS="${2:-}"; shift 2 ;;
-    --pass=*|--password=*) ADMIN_PASS="${1#*=}"; shift ;;
-    -P|--port)       WEB_PORT="${2:-}"; shift 2 ;;
-    --port=*)        WEB_PORT="${1#*=}"; shift ;;
-    -t|--token)      GH_TOKEN="${2:-}"; shift 2 ;;
-    --token=*)       GH_TOKEN="${1#*=}"; shift ;;
-    -d|--dir)        INSTALL_DIR="${2:-}"; DIR_EXPLICIT=1; shift 2 ;;
-    --dir=*)         INSTALL_DIR="${1#*=}"; DIR_EXPLICIT=1; shift ;;
-    --repo)          REPO="${2:-}"; shift 2 ;;
-    --repo=*)        REPO="${1#*=}"; shift ;;
-    --branch)        BRANCH="${2:-}"; shift 2 ;;
-    --branch=*)      BRANCH="${1#*=}"; shift ;;
-    --ip)            PUBLIC_IP="${2:-}"; shift 2 ;;
-    --ip=*)          PUBLIC_IP="${1#*=}"; shift ;;
-    --reset-pass)    RESET_PASS=1; shift ;;
-    --disable-2fa)   DISABLE_2FA=1; shift ;;
-    --wizard)        USE_WIZARD=1; shift ;;
-    -h|--help)       usage; exit 0 ;;
-    *)               err "未知参数: $1（使用 --help 查看用法）" ;;
+    -u|--user)             ADMIN_USER="${2:-}"; USER_SET=1; shift 2 ;;
+    --user=*)              ADMIN_USER="${1#*=}"; USER_SET=1; shift ;;
+    -p|--pass|--password)  ADMIN_PASS="${2:-}"; PASS_SET=1; shift 2 ;;
+    --pass=*|--password=*) ADMIN_PASS="${1#*=}"; PASS_SET=1; shift ;;
+    -P|--port)             WEB_PORT="${2:-}"; PORT_SET=1; shift 2 ;;
+    --port=*)              WEB_PORT="${1#*=}"; PORT_SET=1; shift ;;
+    -t|--token)            GH_TOKEN="${2:-}"; shift 2 ;;
+    --token=*)             GH_TOKEN="${1#*=}"; shift ;;
+    -d|--dir)              INSTALL_DIR="${2:-}"; DIR_EXPLICIT=1; shift 2 ;;
+    --dir=*)               INSTALL_DIR="${1#*=}"; DIR_EXPLICIT=1; shift ;;
+    --repo)                REPO="${2:-}"; shift 2 ;;
+    --repo=*)              REPO="${1#*=}"; shift ;;
+    --branch)              BRANCH="${2:-}"; shift 2 ;;
+    --branch=*)            BRANCH="${1#*=}"; shift ;;
+    --ip)                  PUBLIC_IP="${2:-}"; shift 2 ;;
+    --ip=*)                PUBLIC_IP="${1#*=}"; shift ;;
+    --reset-pass)          RESET_PASS=1; shift ;;
+    --disable-2fa)         DISABLE_2FA=1; shift ;;
+    --wizard)              USE_WIZARD=1; shift ;;
+    -h|--help)             usage; exit 0 ;;
+    *)                     err "未知参数: $1（使用 --help 查看用法）" ;;
   esac
 done
 
@@ -82,21 +79,81 @@ if [[ "$(id -u)" -ne 0 ]]; then
   err "请使用 root 权限运行（例如在命令前加 sudo）"
 fi
 
+# 支持 curl | bash 场景下从 /dev/tty 交互式读取输入
+HAS_TTY=0
+if [[ -r /dev/tty && -w /dev/tty ]]; then
+  HAS_TTY=1
+fi
+
+gen_random_pass() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -base64 12 | tr -dc 'A-Za-z0-9' | head -c 12
+  else
+    tr -dc 'A-Za-z0-9' </dev/urandom | head -c 12
+  fi
+}
+
+AUTO_GEN_PASS=0
+if [[ "$USE_WIZARD" -eq 0 && "$HAS_TTY" -eq 1 && ( "$USER_SET" -eq 0 || "$PASS_SET" -eq 0 || "$PORT_SET" -eq 0 ) ]]; then
+  echo ""
+  echo "============================================================"
+  echo "  WildMail 一键部署配置（直接回车使用括号里的默认值）"
+  echo "============================================================"
+
+  if [[ "$USER_SET" -eq 0 ]]; then
+    while true; do
+      read -r -p "1. 网页登录账号 [默认 admin]: " INPUT_USER </dev/tty
+      ADMIN_USER="${INPUT_USER:-admin}"
+      if [[ ${#ADMIN_USER} -ge 2 ]]; then
+        break
+      fi
+      warn "账号至少需要 2 位，请重新输入。"
+    done
+  fi
+
+  if [[ "$PASS_SET" -eq 0 ]]; then
+    while true; do
+      read -r -p "2. 网页登录密码 [至少6位，直接回车自动生成]: " INPUT_PASS </dev/tty
+      if [[ -z "$INPUT_PASS" ]]; then
+        ADMIN_PASS="$(gen_random_pass)"
+        AUTO_GEN_PASS=1
+        echo "   -> 已自动生成密码: ${ADMIN_PASS}"
+        break
+      elif [[ ${#INPUT_PASS} -ge 6 ]]; then
+        ADMIN_PASS="$INPUT_PASS"
+        break
+      fi
+      warn "密码至少需要 6 位，请重新输入（或直接回车自动生成）。"
+    done
+  fi
+
+  if [[ "$PORT_SET" -eq 0 ]]; then
+    while true; do
+      read -r -p "3. 网页端访问端口 [默认 80]: " INPUT_PORT </dev/tty
+      WEB_PORT="${INPUT_PORT:-80}"
+      if [[ "$WEB_PORT" =~ ^[0-9]+$ ]] && (( WEB_PORT >= 1 && WEB_PORT <= 65535 )); then
+        break
+      fi
+      warn "端口必须是 1–65535 之间的数字，请重新输入。"
+    done
+  fi
+  echo "============================================================"
+  echo ""
+fi
+
+# 非交互模式兜底默认值与参数校验
+WEB_PORT="${WEB_PORT:-80}"
 if ! [[ "$WEB_PORT" =~ ^[0-9]+$ ]] || (( WEB_PORT < 1 || WEB_PORT > 65535 )); then
   err "网页端口无效: ${WEB_PORT}（需为 1–65535 的数字）"
 fi
 
-AUTO_GEN_PASS=0
 if [[ "$USE_WIZARD" -eq 0 ]]; then
+  ADMIN_USER="${ADMIN_USER:-admin}"
   if [[ ${#ADMIN_USER} -lt 2 ]]; then
     err "管理员账号长度至少 2 位，当前: '${ADMIN_USER}'"
   fi
   if [[ -z "$ADMIN_PASS" ]]; then
-    if command -v openssl >/dev/null 2>&1; then
-      ADMIN_PASS="$(openssl rand -base64 12 | tr -dc 'A-Za-z0-9' | head -c 12)"
-    else
-      ADMIN_PASS="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 12)"
-    fi
+    ADMIN_PASS="$(gen_random_pass)"
     AUTO_GEN_PASS=1
   elif [[ ${#ADMIN_PASS} -lt 6 ]]; then
     err "管理员密码长度至少 6 位"
@@ -169,14 +226,14 @@ else
     mkdir -p "$(dirname "$INSTALL_DIR")"
     log "正在从 GitHub 克隆仓库到 ${INSTALL_DIR}..."
     if ! git ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} clone --depth 1 -b "$BRANCH" "$REPO_URL" "$INSTALL_DIR"; then
-      err "拉取仓库失败！如果是私人仓库，请确认已传入有效的 --token <GITHUB_TOKEN>"
+      err "拉取仓库失败！如果是私人仓库，请确认已填入有效的 GitHub Token"
     fi
   fi
 fi
 
 cd "$INSTALL_DIR"
 
-log "3/5 生成配置文件 .env（端口: ${WEB_PORT}）..."
+log "3/5 生成配置文件 .env（网页端口: ${WEB_PORT}）..."
 read_env_val() {
   local key="$1" file="$2"
   [[ -f "$file" ]] || return 0
@@ -184,7 +241,6 @@ read_env_val() {
 }
 
 escape_compose_env() {
-  # Docker Compose .env 中 $ 会触发变量替换，需要转义为 $$
   printf '%s' "$1" | sed 's/\$/\$\$/g'
 }
 
@@ -243,9 +299,8 @@ env ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} "${COMPOSE_CMD[@]}" up -d --build ${EXTRA_
 
 log "5/5 等待面板就绪..."
 READY=0
-STATUS_JSON=""
 for _ in $(seq 1 30); do
-  if STATUS_JSON="$(curl -fsS --max-time 2 "http://127.0.0.1:${WEB_PORT}/api/status" 2>/dev/null)"; then
+  if curl -fsS --max-time 2 "http://127.0.0.1:${WEB_PORT}/api/status" >/dev/null 2>&1; then
     READY=1
     break
   fi
@@ -266,9 +321,9 @@ fi
 
 echo ""
 if [[ "$READY" -eq 1 ]]; then
-  ok "WildMail 部署完成并已启动！"
+  ok "WildMail 部署完成，可以直接登录！"
 else
-  warn "容器已启动，但本机探测端口 ${WEB_PORT} 暂未响应，请稍候几秒刷新或运行 docker compose logs 查看日志。"
+  warn "容器已启动，但端口 ${WEB_PORT} 暂未响应，请稍候几秒刷新或运行 docker compose logs 查看日志。"
 fi
 
 echo "============================================================"
@@ -279,23 +334,17 @@ if [[ "$USE_WIZARD" -eq 1 ]]; then
 else
   echo "  登录账号 : ${ADMIN_USER}"
   if [[ "$AUTO_GEN_PASS" -eq 1 ]]; then
-    echo "  登录密码 : ${ADMIN_PASS}  (已自动随机生成，请妥善保存)"
+    echo "  登录密码 : ${ADMIN_PASS}  (自动生成，请妥善保存)"
   else
     echo "  登录密码 : ${ADMIN_PASS}"
-  fi
-  if [[ "$RESET_PASS" -eq 0 ]] && [[ "$STATUS_JSON" == *"\"initialized\":true"* ]]; then
-    :
   fi
 fi
 echo "  安装目录 : ${INSTALL_DIR}"
 echo "============================================================"
 if [[ "$WEB_PORT" != "80" ]]; then
-  warn "当前网页端口为 ${WEB_PORT}：如需在面板一键签发 Let's Encrypt 证书，需保证公网 80 端口可达或反代 /.well-known/acme-challenge/ 到本端口。"
-fi
-if [[ "$RESET_PASS" -eq 0 && "$USE_WIZARD" -eq 0 ]]; then
-  echo "提示：如为已有旧实例重跑脚本，原有管理员密码不会被覆盖；如需强制改密码请加 --reset-pass。"
+  warn "当前网页端口为 ${WEB_PORT}：若后续在面板一键签发 Let's Encrypt 证书，需保证公网 80 端口可达或反代 /.well-known/acme-challenge/ 到本端口。"
 fi
 echo "常用命令（在 ${INSTALL_DIR} 执行）："
-echo "  查看状态 : docker ps"
 echo "  重启服务 : docker compose restart"
 echo "  查看日志 : docker compose logs -f --tail 100 wildmail"
+echo "  重置密码 : bash install.sh --reset-pass"
