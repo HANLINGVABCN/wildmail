@@ -777,26 +777,57 @@
       </div>
 
       <div class="card">
-        <h3>🤖 自动化 / AI 发信与读信 HTTP API</h3>
+        <h3>
+          <span>🤖 AI / 自动化发信与查信（内置 MCP + 跨全域名 HTTP API）</span>
+          <a href="/docs" target="_blank" rel="noopener" style="font-size:12px;font-weight:500;color:var(--primary);text-decoration:none;">📖 Swagger OpenAPI 文档 ↗</a>
+        </h3>
+        <div class="muted" style="margin-bottom:12px;">
+          所有外部接口与 MCP 工具均<strong>默认覆盖全部已托管域名</strong>（绝不仅限首个邮箱），同时支持 <code>Authorization: Bearer &lt;Token&gt;</code> 与 <code>X-API-Key</code> 两种鉴权方式，兼容 Antigravity、Claude Code、Cursor、Codex、OpenClaw/xgent、n8n、Dify 等平台。
+        </div>
         <div class="row-inline" style="margin-bottom:12px;">
-          <input id="tok-name" placeholder="Token 名称，例如 xgent-bot" style="max-width:260px;" />
+          <input id="tok-name" placeholder="Token 名称，例如 antigravity / xgent" style="max-width:260px;" />
           <button class="btn-primary" onclick="createApiToken()">生成新 API Token</button>
         </div>
         <div id="new-token-banner" class="hidden" style="padding:12px;background:var(--success-soft);border:1px solid #bbf7d0;border-radius:9px;margin-bottom:12px;">
           新 Token（仅显示一次，请立即复制）：<code id="new-token-val"></code>
           <button class="btn-sm" onclick="copyText(document.getElementById('new-token-val').textContent)">复制</button>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrap" style="margin-bottom:16px;">
           <table>
             <thead><tr><th>名称</th><th>前缀</th><th style="text-align:right;">操作</th></tr></thead>
             <tbody id="tok-tbody"></tbody>
           </table>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin:16px 0 8px;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:13px;">调用示例（支持任意前缀与多级子域发信 & 读信）</strong>
-          <button class="btn-sm" onclick="copyText(document.getElementById('api-curl-demo').textContent)">复制示例</button>
+
+        <div class="subtabs" style="margin-bottom:12px;">
+          <div class="subtab active" data-aisub="mcp" onclick="switchAiSubtab('mcp')">🔌 MCP 一键接入（推荐）</div>
+          <div class="subtab" data-aisub="http" onclick="switchAiSubtab('http')">🌐 HTTP REST API 示例</div>
+          <div class="subtab" data-aisub="skill" onclick="switchAiSubtab('skill')">🛠️ 通用 Agent Skill / CLI</div>
         </div>
-        <pre id="api-curl-demo"></pre>
+
+        <div id="aisub-mcp">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+            <span class="muted">内置标准 Streamable HTTP MCP 服务端，无需额外容器；复制下方 JSON 填入任意 MCP 客户端即可获得 6 个邮件工具：</span>
+            <button class="btn-sm" onclick="copyText(document.getElementById('ai-mcp-demo').textContent)">📋 复制 MCP 配置</button>
+          </div>
+          <pre id="ai-mcp-demo"></pre>
+        </div>
+
+        <div id="aisub-http" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+            <span class="muted">支持跨全部域名查信、一键提取验证码（可轮询等待新信）、任意/随机泛子域发信、JSON 附件与字符串/数组双兼容：</span>
+            <button class="btn-sm" onclick="copyText(document.getElementById('api-curl-demo').textContent)">📋 复制 HTTP 示例</button>
+          </div>
+          <pre id="api-curl-demo"></pre>
+        </div>
+
+        <div id="aisub-skill" class="hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+            <span class="muted">仓库 <code>integrations/wildmail-skill/</code> 已内置零依赖通用技能包（含 <code>SKILL.md</code> 与 <code>wildmail_cli.py</code>），配好环境变量即可在任意 Agent 调用：</span>
+            <button class="btn-sm" onclick="copyText(document.getElementById('ai-skill-demo').textContent)">📋 复制 CLI 示例</button>
+          </div>
+          <pre id="ai-skill-demo"></pre>
+        </div>
       </div>
     </section>
   </main>
@@ -1922,8 +1953,53 @@ async function loadSecurityTab() {
       ? toks.map(t => `<tr><td>${esc(t.name)}</td><td><code>${esc(t.prefix)}</code></td><td style="text-align:right;"><button class="btn-danger btn-sm" onclick="delToken('${esc(t.id)}')">吊销</button></td></tr>`).join('')
       : '<tr><td colspan="3" class="muted">暂无 API Token</td></tr>';
     const dom = S.domains.length ? S.domains[0].domain : 'example.com';
-    document.getElementById('api-curl-demo').textContent = `# 任意子域发信\ncurl -X POST "${location.origin}/api/v1/mail/send" \\\n  -H "Authorization: Bearer <你的API_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"from_addr":"bot@sub.${dom}","to":["target@gmail.com"],"subject":"Hello","body_text":"来自任意子域的邮件"}'\n\n# 读取收件箱\ncurl "${location.origin}/api/v1/mail/messages?limit=10" \\\n  -H "Authorization: Bearer <你的API_TOKEN>"`;
+    document.getElementById('ai-mcp-demo').textContent = JSON.stringify({
+      mcpServers: {
+        wildmail: {
+          url: `${location.origin}/mcp`,
+          headers: { Authorization: 'Bearer <你的API_TOKEN>' }
+        }
+      }
+    }, null, 2) + `\n\n// 已内置 6 个 MCP 工具：\n// 1. wildmail_list_domains          列出全部已托管域名\n// 2. wildmail_send_mail             任意前缀/子域或自动随机地址发信\n// 3. wildmail_list_messages         跨全部域名查信与搜索（默认含垃圾箱）\n// 4. wildmail_read_message          读取单封正文（自动跨域定位）\n// 5. wildmail_get_verification_code 一键提取最新验证码/链接（支持轮询等待）\n// 6. wildmail_message_action        已读/未读/星标/移动/删除`;
+
+    document.getElementById('api-curl-demo').textContent = `# 1. 列出全部已托管域名
+curl "${location.origin}/api/v1/domains" \\
+  -H "Authorization: Bearer <你的API_TOKEN>"
+
+# 2. 任意前缀/子域发信（也支持 random_prefix/random_subdomain 自动生成）
+curl -X POST "${location.origin}/api/v1/mail/send" \\
+  -H "Authorization: Bearer <你的API_TOKEN>" \\
+  -H "Content-Type: application/json" \\
+  -d '{"from_addr":"bot@sub.${dom}","to":"target@gmail.com","subject":"Hello","body_text":"来自任意子域的邮件"}'
+
+# 3. 跨全部域名查信（默认扫全部域名收件箱+垃圾箱，支持 to/sender/search/include_body）
+curl "${location.origin}/api/v1/mail/messages?limit=20&include_body=true" \\
+  -H "Authorization: Bearer <你的API_TOKEN>"
+
+# 4. 一键提取最新验证码与链接（可带 wait_seconds=30 等待新信到达）
+curl "${location.origin}/api/v1/mail/latest-code?to=sub.${dom}&wait_seconds=20" \\
+  -H "Authorization: Bearer <你的API_TOKEN>"
+
+# 5. 读取单封完整正文（自动跨全部域名定位，无需传邮箱）
+curl "${location.origin}/api/v1/mail/messages/<MSG_ID>" \\
+  -H "Authorization: Bearer <你的API_TOKEN>"`;
+
+    document.getElementById('ai-skill-demo').textContent = `# 将仓库内 integrations/wildmail-skill/ 复制到你的 Agent skills 目录，并设置：
+export WILDMAIL_URL="${location.origin}"
+export WILDMAIL_TOKEN="<你的API_TOKEN>"
+
+# 跨全部域名查信 / 一键提取验证码 / 随机泛子域发信：
+python wildmail_cli.py domains
+python wildmail_cli.py list --limit 10 --include-body
+python wildmail_cli.py code --to "sub.${dom}" --wait 30
+python wildmail_cli.py send --domain "${dom}" --random-prefix --random-subdomain \\
+  --to "target@gmail.com" --subject "Hello" --text "测试邮件"`;
   } catch (e) { toast(e.message, 'err'); }
+}
+
+function switchAiSubtab(sub) {
+  document.querySelectorAll('#tab-security [data-aisub]').forEach(el => el.classList.toggle('active', el.dataset.aisub === sub));
+  ['mcp','http','skill'].forEach(k => document.getElementById('aisub-' + k).classList.toggle('hidden', k !== sub));
 }
 
 async function doChangePassword() {

@@ -755,7 +755,9 @@ class StalwartClient:
             "messages": g_res.get("list", []),
         }
 
-    async def get_message_detail(self, email_addr: str, password: str, message_id: str) -> dict[str, Any]:
+    async def get_message_detail(
+        self, email_addr: str, password: str, message_id: str, mark_seen: bool = True
+    ) -> dict[str, Any]:
         sess = await self.get_session(email_addr, password)
         acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
         res = await self.jmap_call(
@@ -804,8 +806,8 @@ class StalwartClient:
         if not items:
             raise StalwartError("邮件不存在")
         msg = items[0]
-        # Auto mark as seen
-        if not msg.get("keywords", {}).get("$seen"):
+        # Auto mark as seen (unless caller requested peek mode)
+        if mark_seen and not msg.get("keywords", {}).get("$seen"):
             try:
                 await self.update_message(email_addr, password, message_id, seen=True)
                 msg.setdefault("keywords", {})["$seen"] = True

@@ -19,11 +19,13 @@ from pydantic import BaseModel
 
 import cloudflare_dns as cfdns
 import db
+from ai_api import build_ai_router
 from stalwart import STALWART_URL, StalwartClient, StalwartError
 
 
-app = FastAPI(title="WildMail — 全中文开箱即用泛子域自建邮局", version="1.0.0")
+app = FastAPI(title="WildMail — 全中文开箱即用泛子域自建邮局", version="1.2.0")
 stalwart = StalwartClient()
+app.include_router(build_ai_router(stalwart))
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -1307,58 +1309,3 @@ async def delete_token(tid: str, sess: dict = Depends(_require_admin)) -> dict[s
     conn.close()
     return {"ok": True}
 
-
-class ApiSendReq(BaseModel):
-    from_addr: str
-    to: list[str]
-    subject: str = ""
-    body_text: str = ""
-    body_html: str = ""
-    cc: list[str] = []
-    bcc: list[str] = []
-
-
-@app.post("/api/v1/mail/send")
-async def api_v1_send(req: ApiSendReq, tok: dict = Depends(_require_api_token)) -> dict[str, Any]:
-    mb = _find_auth_mailbox_for_from(req.from_addr)
-    pwd = db.decrypt_str(mb["password_enc"])
-    try:
-        res = await stalwart.send_mail_smtp_and_archive(
-            auth_user=mb["email"],
-            auth_password=pwd,
-            from_addr=req.from_addr.strip(),
-            to_addrs=req.to,
-            subject=req.subject,
-            body_text=req.body_text,
-            body_html=req.body_html,
-            cc_addrs=req.cc,
-            bcc_addrs=req.bcc,
-        )
-        _, pure_from = email.utils.parseaddr(req.from_addr)
-        db.record_recent_sender(pure_from)
-        return res
-    except StalwartError as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/api/v1/mail/messages")
-async def api_v1_messages(
-    mailbox_email: str = "",
-    search: str = "",
-    limit: int = 20,
-    tok: dict = Depends(_require_api_token),
-) -> dict[str, Any]:
-    mb = _resolve_active_mailbox(mailbox_email)
-    pwd = db.decrypt_str(mb["password_enc"])
-    return await stalwart.list_messages(mb["email"], pwd, search=search, limit=limit)
-
-
-@app.get("/api/v1/mail/messages/{msg_id}")
-async def api_v1_message_detail(
-    msg_id: str,
-    mailbox_email: str = "",
-    tok: dict = Depends(_require_api_token),
-) -> dict[str, Any]:
-    mb = _resolve_active_mailbox(mailbox_email)
-    pwd = db.decrypt_str(mb["password_enc"])
-    return await stalwart.get_message_detail(mb["email"], pwd, msg_id)
