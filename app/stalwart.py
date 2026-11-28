@@ -1,0 +1,1018 @@
+import asyncio
+import base64
+import email.utils
+import mimetypes
+import os
+import re
+import ssl
+import uuid
+from email.message import EmailMessage
+from typing import Any, Optional
+from urllib.parse import urlparse
+
+import aiosmtplib
+import httpx
+
+
+STALWART_URL = os.environ.get("STALWART_URL", "http://stalwart:8080").rstrip("/")
+STALWART_SMTP_HOST = os.environ.get("STALWART_SMTP_HOST", "stalwart")
+STALWART_ADMIN_USER = os.environ.get("STALWART_ADMIN_USER", "admin")
+STALWART_ADMIN_PASS = os.environ.get("STALWART_ADMIN_PASS", "wildmail-internal-admin-change-me")
+
+USING_MGMT = ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
+USING_MAIL = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"]
+USING_SIEVE = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve"]
+
+
+def _basic_header(username: str, password: str) -> dict[str, str]:
+    raw = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return {"Authorization": f"Basic {raw}", "Content-Type": "application/json"}
+
+
+class StalwartError(Exception):
+    pass
+
+
+class StalwartClient:
+    def __init__(
+        self,
+        base_url: str = STALWART_URL,
+        admin_user: str = STALWART_ADMIN_USER,
+        admin_pass: str = STALWART_ADMIN_PASS,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.admin_user = admin_user
+        self.admin_pass = admin_pass
+        self._mgmt_account_id: Optional[str] = None
+
+    def _to_internal_url(self, raw_url: str) -> str:
+        p = urlparse(raw_url)
+        q = f"?{p.query}" if p.query else ""
+        return f"{self.base_url}{p.path}{q}"
+
+    async def get_session(self, username: str, password: str) -> dict[str, Any]:
+        headers = _basic_header(username, password)
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            r = await client.get(f"{self.base_url}/jmap/session", headers=headers)
+            if r.status_code >= 400:
+                raise StalwartError(f"Stalwart session error ({r.status_code}): {r.text[:300]}")
+            return r.json()
+
+    async def get_mgmt_account_id(self) -> str:
+        if self._mgmt_account_id:
+            return self._mgmt_account_id
+        sess = await self.get_session(self.admin_user, self.admin_pass)
+        pa = sess.get("primaryAccounts", {})
+        acct = pa.get("urn:stalwart:jmap") or next(iter(sess.get("accounts", {}).keys()), "d333333")
+        self._mgmt_account_id = acct
+        return acct
+
+    async def jmap_call(
+        self,
+        method_calls: list[list[Any]],
+        using: list[str] = USING_MGMT,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+    ) -> dict[str, Any]:
+        user = username or self.admin_user
+        pwd = password or self.admin_pass
+        headers = _basic_header(user, pwd)
+        payload = {"using": using, "methodCalls": method_calls}
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            r = await client.post(f"{self.base_url}/jmap/", headers=headers, json=payload)
+            if r.status_code >= 400:
+                raise StalwartError(f"Stalwart JMAP HTTP {r.status_code}: {r.text[:400]}")
+            data = r.json()
+            for resp in data.get("methodResponses", []):
+                if resp[0] == "error":
+                    raise StalwartError(f"JMAP method error: {resp[1]}")
+            return data
+
+    async def is_bootstrapped(self) -> bool:
+        """Return True if Stalwart has completed bootstrap and is serving normal config."""
+        try:
+            acct = await self.get_mgmt_account_id()
+            res = await self.jmap_call([["x:Domain/get", {"accountId": acct, "ids": None}, "d0"]])
+            method, body, _ = res["methodResponses"][0]
+            if method == "x:Domain/get":
+                return True
+            return False
+        except Exception:
+            return False
+
+    async def bootstrap(
+        self,
+        default_hostname: str,
+        default_domain: str,
+        admin_email: str,
+        admin_password: str,
+    ) -> dict[str, Any]:
+        """Run Stalwart v1.x initial bootstrap via x:Bootstrap/set."""
+        acct = await self.get_mgmt_account_id()
+        update_payload = {
+            "defaultHostname": default_hostname,
+            "defaultDomain": default_domain,
+            "generateDkimKeys": True,
+            "requestTlsCertificate": False,
+            "dataStore": {"@type": "RocksDb", "path": "/var/lib/stalwart/"},
+            "blobStore": {"@type": "Default"},
+            "searchStore": {"@type": "Default"},
+            "inMemoryStore": {"@type": "Default"},
+            "directory": {"@type": "Internal"},
+            "dnsServer": {"@type": "Manual"},
+        }
+        res = await self.jmap_call(
+            [["x:Bootstrap/set", {"accountId": acct, "update": {"singleton": update_payload}}, "b0"]]
+        )
+        resp = res["methodResponses"][0][1]
+        if resp.get("notUpdated"):
+            raise StalwartError(f"Stalwart bootstrap failed: {resp['notUpdated']}")
+        self._mgmt_account_id = None
+        # Give Stalwart a moment to switch from bootstrap mode to full listeners
+        for _ in range(15):
+            await asyncio.sleep(1.0)
+            try:
+                if await self.is_bootstrapped():
+                    break
+            except Exception:
+                pass
+        return resp
+
+    async def ensure_internal_smtp_listener(self) -> None:
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:NetworkListener/get", {"accountId": acct, "ids": None}, "l0"]])
+        listeners = res["methodResponses"][0][1].get("list", [])
+
+        def has_port(port_str: str) -> bool:
+            for l in listeners:
+                b = l.get("bind") or {}
+                keys = b.keys() if isinstance(b, dict) else b
+                if any(port_str in str(k) for k in keys):
+                    return True
+            return False
+
+        to_create: dict[str, Any] = {}
+        if not has_port(":587"):
+            to_create["sub587"] = {
+                "name": "submission",
+                "protocol": "smtp",
+                "bind": {"[::]:587": True},
+                "useTls": True,
+                "implicitTls": False,
+            }
+        if not has_port(":143"):
+            to_create["imap143"] = {
+                "name": "imap",
+                "protocol": "imap",
+                "bind": {"[::]:143": True},
+                "useTls": True,
+                "implicitTls": False,
+            }
+        if not has_port(":8080"):
+            to_create["http8080"] = {
+                "name": "http",
+                "protocol": "http",
+                "bind": {"[::]:8080": True},
+                "useTls": False,
+                "implicitTls": False,
+            }
+        if to_create:
+            await self.jmap_call(
+                [["x:NetworkListener/set", {"accountId": acct, "create": to_create}, "l1"]]
+            )
+
+    async def list_domains(self) -> list[dict[str, Any]]:
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:Domain/get", {"accountId": acct, "ids": None}, "d0"]])
+        return res["methodResponses"][0][1].get("list", [])
+
+    async def ensure_domain(
+        self,
+        domain: str,
+        catchall_address: Optional[str] = None,
+    ) -> dict[str, Any]:
+        acct = await self.get_mgmt_account_id()
+        existing = await self.list_domains()
+        for item in existing:
+            if (item.get("name") or "").lower() == domain.lower():
+                dom_id = item["id"]
+                patch: dict[str, Any] = {"enable": True}
+                if catchall_address is not None:
+                    patch["catchAllAddress"] = catchall_address or None
+                await self.jmap_call(
+                    [["x:Domain/set", {"accountId": acct, "update": {dom_id: patch}}, "d1"]]
+                )
+                refreshed = await self.jmap_call([["x:Domain/get", {"accountId": acct, "ids": [dom_id]}, "d2"]])
+                return refreshed["methodResponses"][0][1]["list"][0]
+
+        create_obj: dict[str, Any] = {
+            "name": domain.lower(),
+            "enable": True,
+            "dkimManagement": {"@type": "Automatic"},
+            "dnsManagement": {"@type": "Manual"},
+        }
+        if catchall_address:
+            create_obj["catchAllAddress"] = catchall_address
+        res = await self.jmap_call(
+            [["x:Domain/set", {"accountId": acct, "create": {"dom0": create_obj}}, "d1"]]
+        )
+        body = res["methodResponses"][0][1]
+        if body.get("notCreated"):
+            raise StalwartError(f"Create domain failed: {body['notCreated']}")
+        created_id = body["created"]["dom0"]["id"]
+        # Fetch full object
+        refreshed = await self.jmap_call([["x:Domain/get", {"accountId": acct, "ids": [created_id]}, "d2"]])
+        return refreshed["methodResponses"][0][1]["list"][0]
+
+    async def delete_domain(self, domain_id: str) -> None:
+        if not domain_id:
+            return
+        acct = await self.get_mgmt_account_id()
+        await self.jmap_call([["x:Domain/set", {"accountId": acct, "destroy": [domain_id]}, "d0"]])
+
+    async def get_domain_dkims(self, domain_id: str, domain_name: str) -> list[dict[str, str]]:
+        """Retrieve ALL active DKIM signatures (RSA + Ed25519) for a domain."""
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:DkimSignature/get", {"accountId": acct, "ids": None}, "k0"]])
+        sigs = res["methodResponses"][0][1].get("list", [])
+        matching = [s for s in sigs if s.get("domainId") == domain_id and s.get("stage", "active") == "active"]
+        if not matching:
+            matching = [s for s in sigs if s.get("domainId") == domain_id]
+        matching.sort(key=lambda s: 0 if "Rsa" in (s.get("@type") or "") else 1)
+
+        out: list[dict[str, str]] = []
+        for sig in matching:
+            selector = sig.get("selector") or "default"
+            pub_raw = (sig.get("publicKey") or "").strip()
+            sig_type = sig.get("@type") or ""
+            algo = "ed25519" if "Ed25519" in sig_type else "rsa"
+            pub_b64 = re.sub(r"-----[^-]+-----|\s+", "", pub_raw)
+            if pub_b64:
+                out.append(
+                    {
+                        "selector": selector,
+                        "algorithm": algo,
+                        "public_key": pub_b64,
+                        "txt_value": f"v=DKIM1; k={algo}; p={pub_b64}",
+                    }
+                )
+        if out:
+            return out
+
+        single = await self.get_domain_dkim(domain_id, domain_name)
+        return [single] if single.get("txt_value") else []
+
+    async def list_certificates(self) -> list[dict[str, Any]]:
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:Certificate/get", {"accountId": acct, "ids": None}, "c0"]])
+        certs = res["methodResponses"][0][1].get("list", [])
+        out = []
+        for c in certs:
+            sans = c.get("subjectAlternativeNames") or {}
+            san_list = list(sans.keys()) if isinstance(sans, dict) else list(sans)
+            out.append(
+                {
+                    "id": c.get("id", ""),
+                    "issuer": c.get("issuer", ""),
+                    "not_before": c.get("notValidBefore", ""),
+                    "not_after": c.get("notValidAfter", ""),
+                    "sans": san_list,
+                }
+            )
+        return out
+
+    async def enable_acme_tls_for_domain(
+        self, domain_id: str, mail_hostname: str, contact_email: str
+    ) -> dict[str, Any]:
+        """Configure Stalwart native Let's Encrypt HTTP-01 ACME provider and bind it to the domain."""
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:AcmeProvider/get", {"accountId": acct, "ids": None}, "ap0"]])
+        providers = res["methodResponses"][0][1].get("list", [])
+        acme_id = None
+        for p in providers:
+            if p.get("challengeType") == "Http01":
+                acme_id = p["id"]
+                break
+
+        if not acme_id:
+            cres = await self.jmap_call(
+                [
+                    [
+                        "x:AcmeProvider/set",
+                        {
+                            "accountId": acct,
+                            "create": {
+                                "le0": {
+                                    "description": "WildMail Let's Encrypt HTTP-01",
+                                    "directory": "https://acme-v02.api.letsencrypt.org/directory",
+                                    "challengeType": "Http01",
+                                    "contact": {contact_email: True},
+                                    "renewBefore": "R23",
+                                }
+                            },
+                        },
+                        "ap1",
+                    ]
+                ]
+            )
+            body = cres["methodResponses"][0][1]
+            if body.get("notCreated"):
+                raise StalwartError(f"创建 ACME 提供商失败: {body['notCreated']}")
+            acme_id = body["created"]["le0"]["id"]
+
+        # Bind ACME provider to the domain with mail_hostname SAN
+        dres = await self.jmap_call(
+            [
+                [
+                    "x:Domain/set",
+                    {
+                        "accountId": acct,
+                        "update": {
+                            domain_id: {
+                                "certificateManagement": {
+                                    "@type": "Automatic",
+                                    "acmeProviderId": acme_id,
+                                    "subjectAlternativeNames": {mail_hostname: True},
+                                }
+                            }
+                        },
+                    },
+                    "dom_tls",
+                ]
+            ]
+        )
+        dbody = dres["methodResponses"][0][1]
+        if dbody.get("notUpdated"):
+            raise StalwartError(f"绑定域名自动证书失败: {dbody['notUpdated']}")
+        return {"ok": True, "acme_provider_id": acme_id, "san": mail_hostname}
+
+    async def get_domain_dkim(self, domain_id: str, domain_name: str) -> dict[str, str]:
+        """Retrieve active DKIM selector, algorithm, and DNS TXT value for a domain."""
+        acct = await self.get_mgmt_account_id()
+        # First inspect x:DkimSignature objects
+        res = await self.jmap_call([["x:DkimSignature/get", {"accountId": acct, "ids": None}, "k0"]])
+        sigs = res["methodResponses"][0][1].get("list", [])
+        matching = [s for s in sigs if s.get("domainId") == domain_id]
+        # Prefer active RSA first (widest compatibility), then Ed25519
+        matching.sort(
+            key=lambda s: (
+                0 if s.get("stage") == "active" else 1,
+                0 if "Rsa" in (s.get("@type") or "") else 1,
+            )
+        )
+        if matching:
+            sig = matching[0]
+            selector = sig.get("selector") or "default"
+            pub_raw = (sig.get("publicKey") or "").strip()
+            sig_type = sig.get("@type") or ""
+            algo = "ed25519" if "Ed25519" in sig_type else "rsa"
+            # Normalize PEM or raw base64 public key into DNS p= value
+            pub_b64 = re.sub(r"-----[^-]+-----|\s+", "", pub_raw)
+            txt_value = f"v=DKIM1; k={algo}; p={pub_b64}" if pub_b64 else ""
+            return {"selector": selector, "algorithm": algo, "public_key": pub_b64, "txt_value": txt_value}
+
+        # Fallback: parse dnsZoneFile from x:Domain
+        dres = await self.jmap_call([["x:Domain/get", {"accountId": acct, "ids": [domain_id]}, "d0"]])
+        dlist = dres["methodResponses"][0][1].get("list", [])
+        if dlist:
+            zf = dlist[0].get("dnsZoneFile") or ""
+            m = re.search(
+                r"([^\s]+)\._domainkey\.[^\s]*\s+\d*\s*IN\s+TXT\s+\(?([^\n)]+)\)?",
+                zf,
+                re.I,
+            )
+            if m:
+                sel = m.group(1).strip(".")
+                txt = "".join(re.findall(r'"([^"]*)"', m.group(2)))
+                pm = re.search(r"p=([A-Za-z0-9+/=]+)", txt)
+                km = re.search(r"k=([A-Za-z0-9]+)", txt)
+                return {
+                    "selector": sel,
+                    "algorithm": km.group(1) if km else "rsa",
+                    "public_key": pm.group(1) if pm else "",
+                    "txt_value": txt,
+                }
+
+        # If no DKIM key exists yet, create an RSA DKIM1 signature
+        try:
+            cres = await self.jmap_call(
+                [
+                    [
+                        "x:DkimSignature/set",
+                        {
+                            "accountId": acct,
+                            "create": {
+                                "dk0": {
+                                    "@type": "Dkim1RsaSha256",
+                                    "domainId": domain_id,
+                                    "selector": "wildmail",
+                                    "stage": "active",
+                                }
+                            },
+                        },
+                        "k1",
+                    ]
+                ]
+            )
+            if cres["methodResponses"][0][1].get("created"):
+                return await self.get_domain_dkim(domain_id, domain_name)
+        except Exception:
+            pass
+
+        return {"selector": "default", "algorithm": "rsa", "public_key": "", "txt_value": ""}
+
+    async def list_accounts(self) -> list[dict[str, Any]]:
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:Account/get", {"accountId": acct, "ids": None}, "a0"]])
+        return res["methodResponses"][0][1].get("list", [])
+
+    async def ensure_user_account(
+        self,
+        email_addr: str,
+        password: str,
+        domain_id: str,
+        display_name: str = "",
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        acct = await self.get_mgmt_account_id()
+        accounts = await self.list_accounts()
+        email_lower = email_addr.strip().lower()
+        for a in accounts:
+            if (a.get("emailAddress") or "").lower() == email_lower:
+                patch: dict[str, Any] = {}
+                if display_name:
+                    patch["name"] = display_name
+                if password:
+                    patch["credentials"] = {"0": {"@type": "Password", "secret": password}}
+                if patch:
+                    res = await self.jmap_call(
+                        [["x:Account/set", {"accountId": acct, "update": {a["id"]: patch}}, "a1"]]
+                    )
+                    if res["methodResponses"][0][1].get("notUpdated"):
+                        raise StalwartError(f"Update account failed: {res['methodResponses'][0][1]['notUpdated']}")
+                return a
+
+        create_obj: dict[str, Any] = {
+            "@type": "User",
+            "name": display_name or email_lower.split("@")[0],
+            "emailAddress": email_lower,
+            "domainId": domain_id,
+            "credentials": {"0": {"@type": "Password", "secret": password}},
+            "roles": {"@type": "Admin"} if is_admin else {"@type": "User"},
+        }
+        res = await self.jmap_call(
+            [["x:Account/set", {"accountId": acct, "create": {"u0": create_obj}}, "a1"]]
+        )
+        body = res["methodResponses"][0][1]
+        if body.get("notCreated"):
+            raise StalwartError(f"Create account failed: {body['notCreated']}")
+        uid = body["created"]["u0"]["id"]
+        refreshed = await self.jmap_call([["x:Account/get", {"accountId": acct, "ids": [uid]}, "a2"]])
+        return refreshed["methodResponses"][0][1]["list"][0]
+
+    async def delete_account(self, account_id: str) -> None:
+        if not account_id:
+            return
+        acct = await self.get_mgmt_account_id()
+        await self.jmap_call([["x:Account/set", {"accountId": acct, "destroy": [account_id]}, "a0"]])
+
+    async def sync_wildcard_rules(self, domains: list[dict[str, Any]]) -> dict[str, Any]:
+        """
+        Compile and push Stalwart MTA stage expressions for:
+          1. Wildcard subdomain catch-all receiving (x:MtaStageRcpt.rewrite)
+          2. Arbitrary prefix & wildcard subdomain sending (x:MtaStageAuth.mustMatchSender)
+          3. Automatic parent-domain DKIM signing for all subdomains (x:MtaStageData.dkimSignDomain)
+        """
+        acct = await self.get_mgmt_account_id()
+
+        # 1. RCPT rewrite: route *@*.<domain> -> catchall_target
+        rcpt_matches = []
+        for d in domains:
+            dom = d["domain"].lower()
+            target = (d.get("catchall_target") or "").strip().lower()
+            if d.get("wildcard_subdomain_enabled") and target:
+                rcpt_matches.append(
+                    {
+                        "if": f"ends_with(rcpt_domain, '.{dom}')",
+                        "then": f"'{target}'",
+                    }
+                )
+        rcpt_expr = {"match": {str(i): m for i, m in enumerate(rcpt_matches)}, "else": "false"}
+
+        # 2. AUTH mustMatchSender: allow authenticated users to send as any prefix/subdomain of managed domains
+        send_conditions = []
+        for d in domains:
+            dom = d["domain"].lower()
+            if d.get("wildcard_send_enabled"):
+                send_conditions.append(f"sender_domain == '{dom}' || ends_with(sender_domain, '.{dom}')")
+        auth_matches = []
+        if send_conditions:
+            joined = " || ".join(send_conditions)
+            auth_matches.append(
+                {
+                    "if": f"!is_empty(authenticated_as) && ({joined})",
+                    "then": "false",
+                }
+            )
+        # Allow plain/login SASL on submission ports AND internal Docker bridge for WildMail backend
+        auth_update = {
+            "mustMatchSender": {"match": {str(i): m for i, m in enumerate(auth_matches)}, "else": "true"},
+            "saslMechanisms": {
+                "match": {
+                    "0": {
+                        "if": "local_port != 25 && (is_tls || contains(remote_ip, '172.') || contains(remote_ip, '10.') || contains(remote_ip, '127.0.0.1') || contains(remote_ip, '::1'))",
+                        "then": "[plain, login, oauthbearer, xoauth2]",
+                    }
+                },
+                "else": "false",
+            },
+        }
+
+        # 3. DATA dkimSignDomain: sign any subdomain using its managed base domain DKIM key
+        dkim_matches = []
+        for d in domains:
+            dom = d["domain"].lower()
+            dkim_matches.append(
+                {
+                    "if": f"!is_empty(authenticated_as) && (sender_domain == '{dom}' || ends_with(sender_domain, '.{dom}'))",
+                    "then": f"'{dom}'",
+                }
+            )
+        dkim_matches.append(
+            {
+                "if": "is_local_domain(sender_domain) && !is_empty(authenticated_as)",
+                "then": "sender_domain",
+            }
+        )
+        data_update = {
+            "dkimSignDomain": {"match": {str(i): m for i, m in enumerate(dkim_matches)}, "else": "false"},
+        }
+
+        res = await self.jmap_call(
+            [
+                ["x:MtaStageRcpt/set", {"accountId": acct, "update": {"singleton": {"rewrite": rcpt_expr}}}, "m0"],
+                ["x:MtaStageAuth/set", {"accountId": acct, "update": {"singleton": auth_update}}, "m1"],
+                ["x:MtaStageData/set", {"accountId": acct, "update": {"singleton": data_update}}, "m2"],
+            ]
+        )
+        errors = {}
+        for name, body, call_id in res["methodResponses"]:
+            if body.get("notUpdated"):
+                errors[name] = body["notUpdated"]
+        return {"ok": len(errors) == 0, "errors": errors}
+
+    async def set_user_forwarding(
+        self,
+        email_addr: str,
+        password: str,
+        enabled: bool,
+        forward_to: str,
+        keep_copy: bool = True,
+    ) -> dict[str, Any]:
+        """Configure per-account forwarding using Stalwart's native JMAP SieveScript."""
+        sess = await self.get_session(email_addr, password)
+        user_acct = sess.get("primaryAccounts", {}).get("urn:ietf:params:jmap:sieve") or next(
+            iter(sess.get("accounts", {}).keys())
+        )
+        # List existing Sieve scripts
+        res = await self.jmap_call(
+            [["SieveScript/get", {"accountId": user_acct, "ids": None}, "s0"]],
+            using=USING_SIEVE,
+            username=email_addr,
+            password=password,
+        )
+        scripts = res["methodResponses"][0][1].get("list", [])
+        existing = next((s for s in scripts if s.get("name") == "wildmail-forward"), None)
+
+        targets = [t.strip() for t in re.split(r"[,;\s]+", forward_to or "") if t.strip() and "@" in t]
+
+        if not enabled or not targets:
+            if existing:
+                await self.jmap_call(
+                    [
+                        [
+                            "SieveScript/set",
+                            {
+                                "accountId": user_acct,
+                                "onSuccessDeactivateScript": True,
+                                "destroy": [existing["id"]],
+                            },
+                            "s1",
+                        ]
+                    ],
+                    using=USING_SIEVE,
+                    username=email_addr,
+                    password=password,
+                )
+            return {"enabled": False, "targets": []}
+
+        # Build clean Sieve forwarding script
+        lines = ['require ["copy"];']
+        for idx, t in enumerate(targets):
+            safe_t = t.replace('"', "")
+            if keep_copy or idx < len(targets) - 1:
+                lines.append(f'redirect :copy "{safe_t}";')
+            else:
+                lines.append(f'redirect "{safe_t}";')
+        if keep_copy:
+            lines.append("keep;")
+        script_text = "\n".join(lines) + "\n"
+
+        # Upload script blob
+        upload_url = self._to_internal_url(sess["uploadUrl"].replace("{accountId}", user_acct))
+        headers = _basic_header(email_addr, password)
+        headers["Content-Type"] = "application/sieve"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            ur = await client.post(upload_url, headers=headers, content=script_text.encode("utf-8"))
+            if ur.status_code >= 400:
+                raise StalwartError(f"Sieve upload failed ({ur.status_code}): {ur.text[:300]}")
+            blob_id = ur.json()["blobId"]
+
+        if existing:
+            call = [
+                "SieveScript/set",
+                {
+                    "accountId": user_acct,
+                    "update": {existing["id"]: {"blobId": blob_id}},
+                    "onSuccessActivateScript": existing["id"],
+                },
+                "s1",
+            ]
+        else:
+            call = [
+                "SieveScript/set",
+                {
+                    "accountId": user_acct,
+                    "create": {"wf0": {"name": "wildmail-forward", "blobId": blob_id}},
+                    "onSuccessActivateScript": "#wf0",
+                },
+                "s1",
+            ]
+        sres = await self.jmap_call([call], using=USING_SIEVE, username=email_addr, password=password)
+        body = sres["methodResponses"][0][1]
+        if body.get("notCreated") or body.get("notUpdated"):
+            raise StalwartError(f"Sieve forward error: {body}")
+        return {"enabled": True, "targets": targets, "keep_copy": keep_copy}
+
+    # ---------------- Webmail JMAP operations ----------------
+
+    async def get_mailboxes(self, email_addr: str, password: str) -> tuple[str, list[dict[str, Any]]]:
+        sess = await self.get_session(email_addr, password)
+        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        res = await self.jmap_call(
+            [["Mailbox/get", {"accountId": acct, "ids": None}, "mb0"]],
+            using=USING_MAIL,
+            username=email_addr,
+            password=password,
+        )
+        mbs = res["methodResponses"][0][1].get("list", [])
+        return acct, mbs
+
+    async def list_messages(
+        self,
+        email_addr: str,
+        password: str,
+        mailbox_id: Optional[str] = None,
+        folder_role: Optional[str] = None,
+        search: str = "",
+        limit: int = 50,
+        position: int = 0,
+    ) -> dict[str, Any]:
+        acct, mbs = await self.get_mailboxes(email_addr, password)
+        if not mailbox_id:
+            if folder_role:
+                role_mb = next((m for m in mbs if (m.get("role") or "").lower() == folder_role.lower()), None)
+                if not role_mb:
+                    return {
+                        "accountId": acct,
+                        "mailboxes": mbs,
+                        "activeMailboxId": None,
+                        "total": 0,
+                        "messages": [],
+                    }
+                mailbox_id = role_mb["id"]
+            else:
+                inbox = next((m for m in mbs if m.get("role") == "inbox"), None)
+                mailbox_id = inbox["id"] if inbox else (mbs[0]["id"] if mbs else None)
+
+        flt: dict[str, Any] = {}
+        if mailbox_id:
+            flt["inMailbox"] = mailbox_id
+        if search.strip():
+            flt["text"] = search.strip()
+
+        res = await self.jmap_call(
+            [
+                [
+                    "Email/query",
+                    {
+                        "accountId": acct,
+                        "filter": flt or None,
+                        "sort": [{"property": "receivedAt", "isAscending": False}],
+                        "position": position,
+                        "limit": limit,
+                        "calculateTotal": True,
+                    },
+                    "q0",
+                ],
+                [
+                    "Email/get",
+                    {
+                        "accountId": acct,
+                        "#ids": {"resultOf": "q0", "name": "Email/query", "path": "/ids"},
+                        "properties": [
+                            "id",
+                            "threadId",
+                            "mailboxIds",
+                            "keywords",
+                            "size",
+                            "receivedAt",
+                            "sentAt",
+                            "from",
+                            "to",
+                            "cc",
+                            "replyTo",
+                            "subject",
+                            "preview",
+                            "hasAttachment",
+                            "messageId",
+                        ],
+                    },
+                    "g0",
+                ],
+            ],
+            using=USING_MAIL,
+            username=email_addr,
+            password=password,
+        )
+        q_res = res["methodResponses"][0][1]
+        g_res = res["methodResponses"][1][1]
+        return {
+            "accountId": acct,
+            "mailboxes": mbs,
+            "activeMailboxId": mailbox_id,
+            "total": q_res.get("total", len(g_res.get("list", []))),
+            "messages": g_res.get("list", []),
+        }
+
+    async def get_message_detail(self, email_addr: str, password: str, message_id: str) -> dict[str, Any]:
+        sess = await self.get_session(email_addr, password)
+        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        res = await self.jmap_call(
+            [
+                [
+                    "Email/get",
+                    {
+                        "accountId": acct,
+                        "ids": [message_id],
+                        "fetchTextBodyValues": True,
+                        "fetchHTMLBodyValues": True,
+                        "maxBodyValueBytes": 512000,
+                        "properties": [
+                            "id",
+                            "threadId",
+                            "mailboxIds",
+                            "keywords",
+                            "size",
+                            "receivedAt",
+                            "sentAt",
+                            "from",
+                            "to",
+                            "cc",
+                            "bcc",
+                            "replyTo",
+                            "subject",
+                            "messageId",
+                            "inReplyTo",
+                            "references",
+                            "textBody",
+                            "htmlBody",
+                            "bodyValues",
+                            "attachments",
+                            "header:Delivered-To:asText",
+                            "header:Authentication-Results:asText",
+                        ],
+                    },
+                    "g0",
+                ]
+            ],
+            using=USING_MAIL,
+            username=email_addr,
+            password=password,
+        )
+        items = res["methodResponses"][0][1].get("list", [])
+        if not items:
+            raise StalwartError("邮件不存在")
+        msg = items[0]
+        # Auto mark as seen
+        if not msg.get("keywords", {}).get("$seen"):
+            try:
+                await self.update_message(email_addr, password, message_id, seen=True)
+                msg.setdefault("keywords", {})["$seen"] = True
+            except Exception:
+                pass
+        return msg
+
+    async def update_message(
+        self,
+        email_addr: str,
+        password: str,
+        message_id: str,
+        seen: Optional[bool] = None,
+        flagged: Optional[bool] = None,
+        move_to_mailbox_id: Optional[str] = None,
+        move_to_role: Optional[str] = None,
+        destroy: bool = False,
+    ) -> dict[str, Any]:
+        sess = await self.get_session(email_addr, password)
+        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        if destroy:
+            call = ["Email/set", {"accountId": acct, "destroy": [message_id]}, "u0"]
+        else:
+            patch: dict[str, Any] = {}
+            if seen is not None:
+                patch["keywords/$seen"] = True if seen else None
+            if flagged is not None:
+                patch["keywords/$flagged"] = True if flagged else None
+            if move_to_role and not move_to_mailbox_id:
+                _, mbs = await self.get_mailboxes(email_addr, password)
+                target_mb = next((m for m in mbs if (m.get("role") or "").lower() == move_to_role.lower()), None)
+                if target_mb:
+                    move_to_mailbox_id = target_mb["id"]
+            if move_to_mailbox_id:
+                patch["mailboxIds"] = {move_to_mailbox_id: True}
+            call = ["Email/set", {"accountId": acct, "update": {message_id: patch}}, "u0"]
+        res = await self.jmap_call([call], using=USING_MAIL, username=email_addr, password=password)
+        return res["methodResponses"][0][1]
+
+    async def download_blob(
+        self, email_addr: str, password: str, blob_id: str, name: str = "attachment", content_type: str = "application/octet-stream"
+    ) -> tuple[bytes, str]:
+        sess = await self.get_session(email_addr, password)
+        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        dl_url = self._to_internal_url(
+            sess["downloadUrl"]
+            .replace("{accountId}", acct)
+            .replace("{blobId}", blob_id)
+            .replace("{name}", name)
+            .replace("{type}", content_type)
+        )
+        headers = _basic_header(email_addr, password)
+        headers.pop("Content-Type", None)
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r = await client.get(dl_url, headers=headers)
+            if r.status_code >= 400:
+                raise StalwartError(f"Download blob failed ({r.status_code})")
+            return r.content, r.headers.get("content-type", content_type)
+
+    async def send_mail_smtp_and_archive(
+        self,
+        auth_user: str,
+        auth_password: str,
+        from_addr: str,
+        to_addrs: list[str],
+        subject: str,
+        body_text: str = "",
+        body_html: str = "",
+        cc_addrs: Optional[list[str]] = None,
+        bcc_addrs: Optional[list[str]] = None,
+        in_reply_to: str = "",
+        references: str = "",
+        attachments: Optional[list[tuple[str, bytes, str]]] = None,
+    ) -> dict[str, Any]:
+        """
+        Send arbitrary prefix/subdomain From via Stalwart internal SMTP (full DKIM signing!),
+        then archive the exact RFC822 message into the user's Sent mailbox via JMAP Email/import.
+        """
+        cc_addrs = cc_addrs or []
+        bcc_addrs = bcc_addrs or []
+        _, pure_from = email.utils.parseaddr(from_addr)
+        if not pure_from or "@" not in pure_from:
+            raise StalwartError("发件人邮箱格式不正确")
+        from_domain = pure_from.split("@", 1)[1]
+
+        msg = EmailMessage()
+        msg["From"] = from_addr
+        msg["To"] = ", ".join(to_addrs)
+        if cc_addrs:
+            msg["Cc"] = ", ".join(cc_addrs)
+        msg["Subject"] = subject
+        msg["Date"] = email.utils.formatdate(localtime=True)
+        msg["Message-ID"] = f"<{uuid.uuid4().hex}@{from_domain}>"
+        if in_reply_to:
+            msg["In-Reply-To"] = in_reply_to
+        if references:
+            msg["References"] = references
+
+        if body_html and body_text:
+            msg.set_content(body_text)
+            msg.add_alternative(body_html, subtype="html")
+        elif body_html:
+            plain_fallback = re.sub(r"<[^>]+>", "", body_html)
+            msg.set_content(plain_fallback)
+            msg.add_alternative(body_html, subtype="html")
+        else:
+            msg.set_content(body_text or "")
+
+        for fname, fbytes, fmime in (attachments or []):
+            ctype = fmime or mimetypes.guess_type(fname)[0] or "application/octet-stream"
+            maintype, subtype = ctype.split("/", 1) if "/" in ctype else ("application", "octet-stream")
+            msg.add_attachment(fbytes, maintype=maintype, subtype=subtype, filename=fname)
+
+        raw_bytes = msg.as_bytes()
+        all_rcpts = []
+        for addr in to_addrs + cc_addrs + bcc_addrs:
+            _, p = email.utils.parseaddr(addr)
+            if p and "@" in p:
+                all_rcpts.append(p)
+        if not all_rcpts:
+            raise StalwartError("至少需要一个有效收件人地址")
+
+        # Send via internal Stalwart submission port 587 (fallback to 465 / 25)
+        tls_ctx = ssl.create_default_context()
+        tls_ctx.check_hostname = False
+        tls_ctx.verify_mode = ssl.CERT_NONE
+
+        last_err: Optional[Exception] = None
+        sent_via = ""
+        for port, use_tls, start_tls in [
+            (587, False, True),
+            (587, False, False),
+            (465, True, False),
+            (25, False, False),
+        ]:
+            try:
+                smtp = aiosmtplib.SMTP(
+                    hostname=STALWART_SMTP_HOST,
+                    port=port,
+                    local_hostname=from_domain,
+                    use_tls=use_tls,
+                    start_tls=start_tls,
+                    tls_context=tls_ctx,
+                    timeout=20,
+                )
+                await smtp.connect()
+                await smtp.login(auth_user, auth_password)
+                await smtp.sendmail(pure_from, all_rcpts, raw_bytes)
+                await smtp.quit()
+                sent_via = f"{STALWART_SMTP_HOST}:{port}"
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                try:
+                    smtp.close()
+                except Exception:
+                    pass
+
+        if last_err is not None:
+            raise StalwartError(f"SMTP 发信失败: {last_err}")
+
+        # Archive into Sent mailbox via JMAP Email/import (best-effort)
+        archived = False
+        try:
+            sess = await self.get_session(auth_user, auth_password)
+            acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+            _, mbs = await self.get_mailboxes(auth_user, auth_password)
+            sent_mb = next((m for m in mbs if m.get("role") == "sent"), None)
+            if sent_mb:
+                upload_url = self._to_internal_url(sess["uploadUrl"].replace("{accountId}", acct))
+                headers = _basic_header(auth_user, auth_password)
+                headers["Content-Type"] = "message/rfc822"
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    ur = await client.post(upload_url, headers=headers, content=raw_bytes)
+                    if ur.status_code < 400:
+                        blob_id = ur.json()["blobId"]
+                        await self.jmap_call(
+                            [
+                                [
+                                    "Email/import",
+                                    {
+                                        "accountId": acct,
+                                        "emails": {
+                                            "sent0": {
+                                                "blobId": blob_id,
+                                                "mailboxIds": {sent_mb["id"]: True},
+                                                "keywords": {"$seen": True},
+                                            }
+                                        },
+                                    },
+                                    "imp0",
+                                ]
+                            ],
+                            using=USING_MAIL,
+                            username=auth_user,
+                            password=auth_password,
+                        )
+                        archived = True
+        except Exception:
+            archived = False
+
+        return {
+            "ok": True,
+            "message_id": msg["Message-ID"],
+            "from": from_addr,
+            "to": all_rcpts,
+            "sent_via": sent_via,
+            "archived_to_sent": archived,
+        }

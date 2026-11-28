@@ -1,0 +1,1364 @@
+import asyncio
+import base64
+import email.utils
+import hashlib
+import io
+import os
+import re
+import secrets
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+import httpx
+import pyotp
+import qrcode
+from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
+
+import cloudflare_dns as cfdns
+import db
+from stalwart import STALWART_URL, StalwartClient, StalwartError
+
+
+app = FastAPI(title="WildMail — 全中文开箱即用泛子域自建邮局", version="1.0.0")
+stalwart = StalwartClient()
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    db.init_db()
+
+
+# ---------------- Helpers ----------------
+
+def _make_qr_data_url(uri: str) -> str:
+    img = qrcode.make(uri)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def _require_admin(wildmail_session: Optional[str] = Cookie(default=None)) -> dict:
+    if not db.get_setting("admin_username"):
+        raise HTTPException(status_code=403, detail="系统尚未初始化")
+    sess = db.get_session(wildmail_session or "")
+    if not sess:
+        raise HTTPException(status_code=401, detail="请先登录")
+    if sess["pending_2fa"]:
+        raise HTTPException(status_code=401, detail="请完成二次验证 (2FA)")
+    return sess
+
+
+def _require_api_token(authorization: Optional[str] = Header(default=None)) -> dict:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="缺少 Bearer API Token")
+    raw = authorization.split(" ", 1)[1].strip()
+    thash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    conn = db.get_conn()
+    row = conn.execute("SELECT * FROM api_tokens WHERE token_hash = ?", (thash,)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=401, detail="无效的 API Token")
+    return dict(row)
+
+
+def _get_cf_client() -> cfdns.CloudflareClient:
+    mode = db.get_setting("cf_auth_mode", "token")
+    token = db.get_secret_setting("cf_api_token", "")
+    email_addr = db.get_setting("cf_email", "")
+    gkey = db.get_secret_setting("cf_global_key", "")
+    return cfdns.CloudflareClient(auth_mode=mode, api_token=token, email=email_addr, global_key=gkey)
+
+
+def _get_all_domains() -> list[dict[str, Any]]:
+    conn = db.get_conn()
+    rows = conn.execute("SELECT * FROM domains ORDER BY created_at ASC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def _get_domain(domain: str) -> Optional[dict[str, Any]]:
+    conn = db.get_conn()
+    row = conn.execute("SELECT * FROM domains WHERE domain = ?", (domain.lower(),)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def _get_mailbox(email_addr: str) -> Optional[dict[str, Any]]:
+    conn = db.get_conn()
+    row = conn.execute("SELECT * FROM mailboxes WHERE email = ?", (email_addr.lower(),)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def _find_auth_mailbox_for_from(from_addr: str, preferred_mailbox: str = "") -> dict[str, Any]:
+    _, pure = email.utils.parseaddr(from_addr)
+    if not pure or "@" not in pure:
+        raise HTTPException(status_code=400, detail="发件人地址格式无效")
+    pure_lower = pure.lower()
+    sender_dom = pure_lower.split("@", 1)[1]
+
+    # 1. Exact mailbox match
+    exact = _get_mailbox(pure_lower)
+    if exact:
+        return exact
+
+    # 2. Match managed base domain (exact or subdomain) -> use its catch-all mailbox or first mailbox in that domain
+    domains = _get_all_domains()
+    matched = [d for d in domains if sender_dom == d["domain"].lower() or sender_dom.endswith("." + d["domain"].lower())]
+    matched.sort(key=lambda d: len(d["domain"]), reverse=True)
+    if matched:
+        dom = matched[0]
+        target_mb = _get_mailbox(dom["catchall_target"])
+        if target_mb:
+            return target_mb
+        conn = db.get_conn()
+        row = conn.execute("SELECT * FROM mailboxes WHERE domain = ? ORDER BY is_admin DESC, created_at ASC LIMIT 1", (dom["domain"],)).fetchone()
+        conn.close()
+        if row:
+            return dict(row)
+
+    # 3. Fallback to preferred mailbox if provided and valid
+    if preferred_mailbox:
+        pref = _get_mailbox(preferred_mailbox)
+        if pref:
+            return pref
+
+    raise HTTPException(status_code=400, detail=f"发件域名 {sender_dom} 不属于当前已托管的任何域名或其子域")
+
+
+async def _refresh_domain_dkim(domain_row: dict[str, Any]) -> dict[str, Any]:
+    if not domain_row.get("stalwart_domain_id"):
+        return domain_row
+    try:
+        dkim = await stalwart.get_domain_dkim(domain_row["stalwart_domain_id"], domain_row["domain"])
+        if dkim.get("txt_value"):
+            conn = db.get_conn()
+            conn.execute(
+                "UPDATE domains SET dkim_selector = ?, dkim_public_key = ? WHERE domain = ?",
+                (dkim["selector"], dkim["txt_value"], domain_row["domain"]),
+            )
+            conn.commit()
+            conn.close()
+            domain_row["dkim_selector"] = dkim["selector"]
+            domain_row["dkim_public_key"] = dkim["txt_value"]
+    except Exception:
+        pass
+    return domain_row
+
+
+# ---------------- Root & ACME Proxy ----------------
+
+async def _get_domain_dkims_safe(domain_row: dict[str, Any]) -> list[dict[str, str]]:
+    if not domain_row.get("stalwart_domain_id"):
+        return []
+    try:
+        keys = await stalwart.get_domain_dkims(domain_row["stalwart_domain_id"], domain_row["domain"])
+        if keys:
+            conn = db.get_conn()
+            conn.execute(
+                "UPDATE domains SET dkim_selector = ?, dkim_public_key = ? WHERE domain = ?",
+                (keys[0]["selector"], keys[0]["txt_value"], domain_row["domain"]),
+            )
+            conn.commit()
+            conn.close()
+        return keys
+    except Exception:
+        return []
+
+
+@app.get("/", response_class=HTMLResponse)
+async def serve_index() -> HTMLResponse:
+    html_path = STATIC_DIR / "index.html"
+    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/.well-known/acme-challenge/{token}")
+async def acme_proxy(token: str) -> Response:
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.get(f"{STALWART_URL}/.well-known/acme-challenge/{token}")
+            return Response(content=r.content, status_code=r.status_code, media_type=r.headers.get("content-type", "text/plain"))
+    except Exception:
+        raise HTTPException(status_code=404, detail="ACME challenge not found")
+
+
+# ---------------- Status & Setup Wizard & Auth ----------------
+
+@app.get("/api/status")
+async def get_status(wildmail_session: Optional[str] = Cookie(default=None)) -> dict[str, Any]:
+    admin_user = db.get_setting("admin_username", "")
+    totp_enabled = bool(db.get_setting("totp_enabled", False))
+    sess = db.get_session(wildmail_session or "") if admin_user else None
+    bootstrapped = await stalwart.is_bootstrapped()
+    domains = _get_all_domains()
+    primary_host = domains[0]["mail_hostname"] if domains else db.get_setting("mail_hostname", "")
+    mode = db.get_setting("cf_auth_mode", "token")
+    cf_ok = bool(
+        (mode == "token" and db.get_secret_setting("cf_api_token", ""))
+        or (mode == "global_key" and db.get_setting("cf_email", "") and db.get_secret_setting("cf_global_key", ""))
+    )
+    tls_count = 0
+    if bootstrapped:
+        try:
+            tls_count = len(await stalwart.list_certificates())
+        except Exception:
+            tls_count = 0
+    return {
+        "initialized": bool(admin_user),
+        "stalwart_bootstrapped": bootstrapped,
+        "authenticated": bool(sess and not sess["pending_2fa"]),
+        "pending_2fa": bool(sess and sess["pending_2fa"]),
+        "totp_enabled": totp_enabled,
+        "cf_configured": cf_ok,
+        "tls_count": tls_count,
+        "username": admin_user,
+        "domain_count": len(domains),
+        "mail_hostname": primary_host,
+    }
+
+
+class SetupAdminReq(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/setup/admin")
+async def setup_admin(req: SetupAdminReq, response: Response) -> dict[str, Any]:
+    if db.get_setting("admin_username"):
+        raise HTTPException(status_code=400, detail="管理员已初始化，请直接登录")
+    uname = req.username.strip()
+    if len(uname) < 2 or len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="用户名至少 2 位，密码至少 6 位")
+
+    totp_secret = pyotp.random_base32()
+    db.set_setting("admin_username", uname)
+    db.set_setting("admin_password_hash", db.hash_password(req.password))
+    db.set_secret_setting("totp_secret", totp_secret)
+    db.set_setting("totp_enabled", False)
+
+    token = db.create_session(uname, pending_2fa=False)
+    response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+
+    uri = pyotp.TOTP(totp_secret).provisioning_uri(name=uname, issuer_name="WildMail")
+    return {
+        "ok": True,
+        "username": uname,
+        "totp_secret": totp_secret,
+        "totp_qr": _make_qr_data_url(uri),
+    }
+
+
+class CodeReq(BaseModel):
+    code: str
+
+
+@app.post("/api/setup/enable-2fa")
+async def setup_enable_2fa(req: CodeReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    secret = db.get_secret_setting("totp_secret", "")
+    if not secret:
+        raise HTTPException(status_code=400, detail="未生成 2FA 密钥")
+    code = re.sub(r"\s+", "", req.code)
+    if not pyotp.TOTP(secret).verify(code, valid_window=1):
+        raise HTTPException(status_code=400, detail="验证码不正确，请核对手机验证器时间后重试")
+    db.set_setting("totp_enabled", True)
+    return {"ok": True, "totp_enabled": True}
+
+
+@app.get("/api/security/2fa")
+async def get_2fa_info(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    enabled = bool(db.get_setting("totp_enabled", False))
+    secret = db.get_secret_setting("totp_secret", "")
+    if not secret:
+        secret = pyotp.random_base32()
+        db.set_secret_setting("totp_secret", secret)
+    uname = db.get_setting("admin_username", "admin")
+    uri = pyotp.TOTP(secret).provisioning_uri(name=uname, issuer_name="WildMail")
+    return {
+        "totp_enabled": enabled,
+        "totp_secret": secret if not enabled else "",
+        "totp_qr": _make_qr_data_url(uri) if not enabled else "",
+    }
+
+
+@app.post("/api/security/2fa/disable")
+async def disable_2fa(req: CodeReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    secret = db.get_secret_setting("totp_secret", "")
+    if not pyotp.TOTP(secret).verify(re.sub(r"\s+", "", req.code), valid_window=1):
+        raise HTTPException(status_code=400, detail="验证码错误")
+    db.set_setting("totp_enabled", False)
+    # Rotate secret for next time
+    db.set_secret_setting("totp_secret", pyotp.random_base32())
+    return {"ok": True, "totp_enabled": False}
+
+
+class ChangePasswordReq(BaseModel):
+    old_password: str
+    new_password: str
+
+
+@app.post("/api/security/password")
+async def change_admin_password(req: ChangePasswordReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    stored_hash = db.get_setting("admin_password_hash", "")
+    if not db.verify_password(req.old_password, stored_hash):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="新密码至少需要 6 位")
+    db.set_setting("admin_password_hash", db.hash_password(req.new_password))
+    return {"ok": True}
+
+
+@app.get("/api/tls/status")
+async def get_tls_status(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    try:
+        certs = await stalwart.list_certificates()
+        return {"ok": True, "certificates": certs}
+    except Exception as e:
+        return {"ok": False, "certificates": [], "error": str(e)}
+
+
+@app.post("/api/domains/{domain}/tls/enable")
+async def api_enable_domain_tls(domain: str, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    row = _get_domain(domain)
+    if not row:
+        raise HTTPException(status_code=404, detail="域名不存在")
+    if not row.get("stalwart_domain_id"):
+        raise HTTPException(status_code=400, detail="域名尚未关联 Stalwart ID")
+    try:
+        contact = row.get("catchall_target") or f"postmaster@{row['domain']}"
+        res = await stalwart.enable_acme_tls_for_domain(
+            domain_id=row["stalwart_domain_id"],
+            mail_hostname=row["mail_hostname"],
+            contact_email=contact,
+        )
+        certs = await stalwart.list_certificates()
+        return {"ok": True, "acme": res, "certificates": certs}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/auth/login")
+async def login(req: LoginReq, response: Response) -> dict[str, Any]:
+    stored_user = db.get_setting("admin_username", "")
+    stored_hash = db.get_setting("admin_password_hash", "")
+    if not stored_user or req.username.strip() != stored_user or not db.verify_password(req.password, stored_hash):
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    totp_enabled = bool(db.get_setting("totp_enabled", False))
+    token = db.create_session(stored_user, pending_2fa=totp_enabled)
+    response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+    return {"ok": True, "pending_2fa": totp_enabled}
+
+
+@app.post("/api/auth/verify-2fa")
+async def verify_login_2fa(req: CodeReq, wildmail_session: Optional[str] = Cookie(default=None)) -> dict[str, Any]:
+    sess = db.get_session(wildmail_session or "")
+    if not sess:
+        raise HTTPException(status_code=401, detail="会话已过期，请重新登录")
+    secret = db.get_secret_setting("totp_secret", "")
+    if not pyotp.TOTP(secret).verify(re.sub(r"\s+", "", req.code), valid_window=1):
+        raise HTTPException(status_code=400, detail="二次验证码不正确")
+    db.promote_session(sess["token"])
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout")
+async def logout(response: Response, wildmail_session: Optional[str] = Cookie(default=None)) -> dict[str, Any]:
+    if wildmail_session:
+        db.delete_session(wildmail_session)
+    response.delete_cookie("wildmail_session")
+    return {"ok": True}
+
+
+# ---------------- Server Health Check ----------------
+
+@app.get("/api/health-check")
+async def health_check(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    domains = _get_all_domains()
+    hostname = domains[0]["mail_hostname"] if domains else db.get_setting("mail_hostname", "")
+    health = await cfdns.run_server_health_check(hostname)
+    bootstrapped = await stalwart.is_bootstrapped()
+    health["stalwart_bootstrapped"] = bootstrapped
+    return health
+
+
+# ---------------- Cloudflare Settings ----------------
+
+@app.get("/api/cloudflare/config")
+async def get_cf_config(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    mode = db.get_setting("cf_auth_mode", "token")
+    has_token = bool(db.get_secret_setting("cf_api_token", ""))
+    email_addr = db.get_setting("cf_email", "")
+    has_gkey = bool(db.get_secret_setting("cf_global_key", ""))
+    configured = (mode == "token" and has_token) or (mode == "global_key" and bool(email_addr) and has_gkey)
+    return {
+        "configured": configured,
+        "auth_mode": mode,
+        "email": email_addr,
+        "has_secret": has_token if mode == "token" else has_gkey,
+    }
+
+
+class CFConfigReq(BaseModel):
+    auth_mode: str = "token"  # token | global_key
+    api_token: str = ""
+    email: str = ""
+    global_key: str = ""
+
+
+@app.post("/api/cloudflare/config")
+async def save_cf_config(req: CFConfigReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    mode = req.auth_mode if req.auth_mode in ("token", "global_key") else "token"
+    # Test connection before persisting
+    token = req.api_token.strip() or (db.get_secret_setting("cf_api_token", "") if mode == "token" else "")
+    email_addr = req.email.strip() or db.get_setting("cf_email", "")
+    gkey = req.global_key.strip() or (db.get_secret_setting("cf_global_key", "") if mode == "global_key" else "")
+
+    client = cfdns.CloudflareClient(auth_mode=mode, api_token=token, email=email_addr, global_key=gkey)
+    try:
+        zones = await client.list_zones()
+    except cfdns.CloudflareError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    db.set_setting("cf_auth_mode", mode)
+    if mode == "token":
+        db.set_secret_setting("cf_api_token", token)
+    else:
+        db.set_setting("cf_email", email_addr)
+        db.set_secret_setting("cf_global_key", gkey)
+
+    return {"ok": True, "zones": zones}
+
+
+@app.get("/api/cloudflare/zones")
+async def list_cf_zones(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    client = _get_cf_client()
+    try:
+        zones = await client.list_zones()
+        return {"ok": True, "zones": zones}
+    except cfdns.CloudflareError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ---------------- Domains & Wildcard Rules & DNS ----------------
+
+class AddDomainReq(BaseModel):
+    domain: str
+    mail_hostname: str = ""
+    admin_localpart: str = "admin"
+    admin_password: str = ""
+    catchall_enabled: bool = True
+    wildcard_subdomain_enabled: bool = True
+    wildcard_send_enabled: bool = True
+    forward_enabled: bool = False
+    forward_to: str = ""
+    forward_keep_copy: bool = True
+
+
+@app.get("/api/domains")
+async def api_list_domains(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    rows = _get_all_domains()
+    out = []
+    for r in rows:
+        if not r.get("dkim_public_key"):
+            r = await _refresh_domain_dkim(r)
+        out.append(r)
+    return {"domains": out}
+
+
+@app.post("/api/domains")
+async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    dom = req.domain.strip().lower().rstrip(".")
+    if not re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", dom):
+        raise HTTPException(status_code=400, detail="域名格式不正确，例如 example.com 或 lab.example.com")
+
+    if _get_domain(dom):
+        raise HTTPException(status_code=400, detail=f"域名 {dom} 已存在")
+
+    localpart = re.sub(r"[^a-z0-9._-]", "", (req.admin_localpart or "admin").strip().lower()) or "admin"
+    main_email = f"{localpart}@{dom}"
+    mb_password = req.admin_password.strip() or secrets.token_urlsafe(14)
+
+    existing_domains = _get_all_domains()
+    default_host = existing_domains[0]["mail_hostname"] if existing_domains else f"mail.{dom}"
+    mail_host = (req.mail_hostname or "").strip().lower().rstrip(".") or default_host
+
+    try:
+        bootstrapped = await stalwart.is_bootstrapped()
+        if not bootstrapped:
+            await stalwart.bootstrap(
+                default_hostname=mail_host,
+                default_domain=dom,
+                admin_email=main_email,
+                admin_password=mb_password,
+            )
+            db.set_setting("mail_hostname", mail_host)
+            try:
+                await stalwart.ensure_internal_smtp_listener()
+            except Exception:
+                pass
+
+        # Ensure domain exists & set root catch-all
+        dom_obj = await stalwart.ensure_domain(
+            dom,
+            catchall_address=main_email if req.catchall_enabled else "",
+        )
+        dom_id = dom_obj["id"]
+
+        # Ensure primary mailbox exists
+        acct_obj = await stalwart.ensure_user_account(
+            email_addr=main_email,
+            password=mb_password,
+            domain_id=dom_id,
+            display_name=localpart,
+            is_admin=True,
+        )
+        acct_id = acct_obj["id"]
+
+        # Get DKIM info
+        dkim = await stalwart.get_domain_dkim(dom_id, dom)
+
+        now = int(time.time())
+        conn = db.get_conn()
+        conn.execute(
+            """
+            INSERT INTO domains (
+                domain, stalwart_domain_id, mail_hostname, catchall_enabled,
+                wildcard_subdomain_enabled, wildcard_send_enabled, catchall_target,
+                forward_enabled, forward_to, forward_keep_copy,
+                dkim_selector, dkim_public_key, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                dom,
+                dom_id,
+                mail_host,
+                1 if req.catchall_enabled else 0,
+                1 if req.wildcard_subdomain_enabled else 0,
+                1 if req.wildcard_send_enabled else 0,
+                main_email,
+                1 if req.forward_enabled else 0,
+                req.forward_to.strip(),
+                1 if req.forward_keep_copy else 0,
+                dkim.get("selector", ""),
+                dkim.get("txt_value", ""),
+                now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO mailboxes (
+                email, domain, stalwart_account_id, display_name, password_enc,
+                is_admin, forward_enabled, forward_to, forward_keep_copy, created_at
+            ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+            ON CONFLICT(email) DO UPDATE SET
+                stalwart_account_id = excluded.stalwart_account_id,
+                password_enc = excluded.password_enc,
+                forward_enabled = excluded.forward_enabled,
+                forward_to = excluded.forward_to,
+                forward_keep_copy = excluded.forward_keep_copy
+            """,
+            (
+                main_email,
+                dom,
+                acct_id,
+                localpart,
+                db.encrypt_str(mb_password),
+                1 if req.forward_enabled else 0,
+                req.forward_to.strip(),
+                1 if req.forward_keep_copy else 0,
+                now,
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        # Sync Stalwart wildcard receive/send/DKIM rules across all domains
+        rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains())
+
+        # Apply forwarding if requested
+        fwd_res = None
+        if req.forward_enabled and req.forward_to.strip():
+            try:
+                fwd_res = await stalwart.set_user_forwarding(
+                    main_email, mb_password, True, req.forward_to.strip(), req.forward_keep_copy
+                )
+            except Exception as fe:
+                fwd_res = {"error": str(fe)}
+
+        return {
+            "ok": True,
+            "domain": _get_domain(dom),
+            "primary_mailbox": main_email,
+            "rule_sync": rule_sync,
+            "forwarding": fwd_res,
+        }
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class UpdateDomainReq(BaseModel):
+    mail_hostname: Optional[str] = None
+    catchall_enabled: Optional[bool] = None
+    wildcard_subdomain_enabled: Optional[bool] = None
+    wildcard_send_enabled: Optional[bool] = None
+    catchall_target: Optional[str] = None
+    forward_enabled: Optional[bool] = None
+    forward_to: Optional[str] = None
+    forward_keep_copy: Optional[bool] = None
+
+
+@app.patch("/api/domains/{domain}")
+async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    row = _get_domain(domain)
+    if not row:
+        raise HTTPException(status_code=404, detail="域名不存在")
+
+    new_host = req.mail_hostname.strip().lower().rstrip(".") if req.mail_hostname is not None else row["mail_hostname"]
+    new_ca = (1 if req.catchall_enabled else 0) if req.catchall_enabled is not None else row["catchall_enabled"]
+    new_wsub = (1 if req.wildcard_subdomain_enabled else 0) if req.wildcard_subdomain_enabled is not None else row["wildcard_subdomain_enabled"]
+    new_wsend = (1 if req.wildcard_send_enabled else 0) if req.wildcard_send_enabled is not None else row["wildcard_send_enabled"]
+    new_target = req.catchall_target.strip().lower() if req.catchall_target is not None else row["catchall_target"]
+    new_fwd_en = (1 if req.forward_enabled else 0) if req.forward_enabled is not None else row["forward_enabled"]
+    new_fwd_to = req.forward_to.strip() if req.forward_to is not None else row["forward_to"]
+    new_fwd_keep = (1 if req.forward_keep_copy else 0) if req.forward_keep_copy is not None else row["forward_keep_copy"]
+
+    try:
+        await stalwart.ensure_domain(row["domain"], catchall_address=new_target if new_ca else "")
+        conn = db.get_conn()
+        conn.execute(
+            """
+            UPDATE domains SET
+                mail_hostname = ?, catchall_enabled = ?, wildcard_subdomain_enabled = ?,
+                wildcard_send_enabled = ?, catchall_target = ?,
+                forward_enabled = ?, forward_to = ?, forward_keep_copy = ?
+            WHERE domain = ?
+            """,
+            (new_host, new_ca, new_wsub, new_wsend, new_target, new_fwd_en, new_fwd_to, new_fwd_keep, row["domain"]),
+        )
+        conn.commit()
+        conn.close()
+
+        rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains())
+
+        # Sync forwarding on catch-all target mailbox
+        mb = _get_mailbox(new_target)
+        fwd_res = None
+        if mb:
+            try:
+                mb_pass = db.decrypt_str(mb["password_enc"])
+                fwd_res = await stalwart.set_user_forwarding(
+                    mb["email"], mb_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep)
+                )
+                conn = db.get_conn()
+                conn.execute(
+                    "UPDATE mailboxes SET forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
+                    (new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
+                )
+                conn.commit()
+                conn.close()
+            except Exception as fe:
+                fwd_res = {"error": str(fe)}
+
+        return {"ok": True, "domain": _get_domain(row["domain"]), "rule_sync": rule_sync, "forwarding": fwd_res}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/domains/{domain}")
+async def api_delete_domain(domain: str, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    row = _get_domain(domain)
+    if not row:
+        raise HTTPException(status_code=404, detail="域名不存在")
+    try:
+        if row.get("stalwart_domain_id"):
+            try:
+                await stalwart.delete_domain(row["stalwart_domain_id"])
+            except Exception:
+                pass
+        conn = db.get_conn()
+        conn.execute("DELETE FROM domains WHERE domain = ?", (row["domain"],))
+        conn.execute("DELETE FROM mailboxes WHERE domain = ?", (row["domain"],))
+        conn.commit()
+        conn.close()
+        await stalwart.sync_wildcard_rules(_get_all_domains())
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def _infer_zone_name(row: dict[str, Any]) -> str:
+    if row.get("cf_zone_name"):
+        return row["cf_zone_name"]
+    parts = row["domain"].split(".")
+    if len(parts) >= 3:
+        return ".".join(parts[-2:])
+    return row["domain"]
+
+
+@app.get("/api/domains/{domain}/dns")
+async def api_domain_dns(domain: str, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    row = _get_domain(domain)
+    if not row:
+        raise HTTPException(status_code=404, detail="域名不存在")
+    dkim_keys = await _get_domain_dkims_safe(row)
+    pub_ip = await cfdns.detect_public_ip()
+    zone_name = _infer_zone_name(row)
+    records = cfdns.build_expected_dns_records(
+        domain=row["domain"],
+        mail_hostname=row["mail_hostname"],
+        public_ip=pub_ip,
+        dkim_selector=row.get("dkim_selector", ""),
+        dkim_txt=row.get("dkim_public_key", ""),
+        wildcard_subdomain_enabled=bool(row["wildcard_subdomain_enabled"]),
+        zone_name=zone_name,
+        dkim_keys=dkim_keys,
+    )
+    return {"domain": row["domain"], "zone_name": zone_name, "public_ip": pub_ip, "records": records}
+
+
+@app.post("/api/domains/{domain}/dns/check")
+async def api_domain_dns_check(domain: str, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    row = _get_domain(domain)
+    if not row:
+        raise HTTPException(status_code=404, detail="域名不存在")
+    dkim_keys = await _get_domain_dkims_safe(row)
+    pub_ip = await cfdns.detect_public_ip()
+    zone_name = _infer_zone_name(row)
+    records = cfdns.build_expected_dns_records(
+        domain=row["domain"],
+        mail_hostname=row["mail_hostname"],
+        public_ip=pub_ip,
+        dkim_selector=row.get("dkim_selector", ""),
+        dkim_txt=row.get("dkim_public_key", ""),
+        wildcard_subdomain_enabled=bool(row["wildcard_subdomain_enabled"]),
+        zone_name=zone_name,
+        dkim_keys=dkim_keys,
+    )
+    checked = await cfdns.verify_dns_records(records, public_ip=pub_ip)
+    all_ok = all(r["ok"] for r in checked)
+    return {"domain": row["domain"], "zone_name": zone_name, "public_ip": pub_ip, "all_ok": all_ok, "records": checked}
+
+
+@app.post("/api/domains/{domain}/dns/sync-cf")
+async def api_domain_dns_sync_cf(domain: str, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    row = _get_domain(domain)
+    if not row:
+        raise HTTPException(status_code=404, detail="域名不存在")
+    dkim_keys = await _get_domain_dkims_safe(row)
+    pub_ip = await cfdns.detect_public_ip()
+    if not pub_ip:
+        raise HTTPException(status_code=400, detail="未能探测到服务器公网 IPv4，请在 .env 设置 PUBLIC_IP")
+
+    cf = _get_cf_client()
+    try:
+        zone = await cf.find_zone_for_domain(row["domain"])
+        if not zone:
+            raise HTTPException(status_code=400, detail=f"在你的 Cloudflare 账号中未找到匹配 {row['domain']} 的根域 Zone")
+
+        conn = db.get_conn()
+        conn.execute(
+            "UPDATE domains SET cf_zone_id = ?, cf_zone_name = ? WHERE domain = ?",
+            (zone["id"], zone["name"], row["domain"]),
+        )
+        conn.commit()
+        conn.close()
+
+        records = cfdns.build_expected_dns_records(
+            domain=row["domain"],
+            mail_hostname=row["mail_hostname"],
+            public_ip=pub_ip,
+            dkim_selector=row.get("dkim_selector", ""),
+            dkim_txt=row.get("dkim_public_key", ""),
+            wildcard_subdomain_enabled=bool(row["wildcard_subdomain_enabled"]),
+            zone_name=zone["name"],
+            dkim_keys=dkim_keys,
+        )
+        sync_results = []
+        for rec in records:
+            res = await cf.upsert_dns_record(
+                zone_id=zone["id"],
+                rtype=rec["type"],
+                fqdn=rec["fqdn"],
+                content=rec["content"],
+                priority=rec["priority"],
+                proxied=rec["proxied"],
+                match_prefix=rec["match_prefix"],
+            )
+            sync_results.append({"key": rec["key"], "fqdn": rec["fqdn"], "type": rec["type"], "action": res["action"]})
+
+        checked = await cfdns.verify_dns_records(records, public_ip=pub_ip)
+        return {
+            "ok": True,
+            "zone": zone,
+            "synced": sync_results,
+            "all_ok": all(r["ok"] for r in checked),
+            "records": checked,
+        }
+    except cfdns.CloudflareError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ---------------- Mailboxes ----------------
+
+@app.get("/api/mailboxes")
+async def api_list_mailboxes(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    conn = db.get_conn()
+    rows = conn.execute(
+        "SELECT email, domain, display_name, is_admin, forward_enabled, forward_to, forward_keep_copy, created_at FROM mailboxes ORDER BY created_at ASC"
+    ).fetchall()
+    conn.close()
+    return {"mailboxes": [dict(r) for r in rows]}
+
+
+class CreateMailboxReq(BaseModel):
+    localpart: str
+    domain: str
+    password: str
+    display_name: str = ""
+    forward_enabled: bool = False
+    forward_to: str = ""
+    forward_keep_copy: bool = True
+
+
+@app.post("/api/mailboxes")
+async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    dom_row = _get_domain(req.domain)
+    if not dom_row:
+        raise HTTPException(status_code=404, detail="域名尚未添加")
+    lp = re.sub(r"[^a-z0-9._-]", "", req.localpart.strip().lower())
+    if not lp or len(req.password) < 6:
+        raise HTTPException(status_code=400, detail="邮箱前缀无效或密码少于 6 位")
+    email_addr = f"{lp}@{dom_row['domain']}"
+    if _get_mailbox(email_addr):
+        raise HTTPException(status_code=400, detail=f"邮箱 {email_addr} 已存在")
+
+    try:
+        acct_obj = await stalwart.ensure_user_account(
+            email_addr=email_addr,
+            password=req.password,
+            domain_id=dom_row["stalwart_domain_id"],
+            display_name=req.display_name or lp,
+            is_admin=False,
+        )
+        conn = db.get_conn()
+        conn.execute(
+            """
+            INSERT INTO mailboxes (email, domain, stalwart_account_id, display_name, password_enc, is_admin, forward_enabled, forward_to, forward_keep_copy, created_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            """,
+            (
+                email_addr,
+                dom_row["domain"],
+                acct_obj["id"],
+                req.display_name or lp,
+                db.encrypt_str(req.password),
+                1 if req.forward_enabled else 0,
+                req.forward_to.strip(),
+                1 if req.forward_keep_copy else 0,
+                int(time.time()),
+            ),
+        )
+        conn.commit()
+        conn.close()
+        if req.forward_enabled and req.forward_to.strip():
+            await stalwart.set_user_forwarding(email_addr, req.password, True, req.forward_to.strip(), req.forward_keep_copy)
+        return {"ok": True, "email": email_addr}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class UpdateMailboxReq(BaseModel):
+    password: Optional[str] = None
+    display_name: Optional[str] = None
+    forward_enabled: Optional[bool] = None
+    forward_to: Optional[str] = None
+    forward_keep_copy: Optional[bool] = None
+
+
+@app.patch("/api/mailboxes/{email_addr}")
+async def api_update_mailbox(email_addr: str, req: UpdateMailboxReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    mb = _get_mailbox(email_addr)
+    if not mb:
+        raise HTTPException(status_code=404, detail="邮箱账号不存在")
+    dom_row = _get_domain(mb["domain"])
+    cur_pass = db.decrypt_str(mb["password_enc"])
+    new_pass = req.password.strip() if (req.password and len(req.password.strip()) >= 6) else cur_pass
+    new_name = req.display_name if req.display_name is not None else mb["display_name"]
+    new_fwd_en = (1 if req.forward_enabled else 0) if req.forward_enabled is not None else mb["forward_enabled"]
+    new_fwd_to = req.forward_to.strip() if req.forward_to is not None else mb["forward_to"]
+    new_fwd_keep = (1 if req.forward_keep_copy else 0) if req.forward_keep_copy is not None else mb["forward_keep_copy"]
+
+    try:
+        if req.password or req.display_name is not None:
+            await stalwart.ensure_user_account(
+                email_addr=mb["email"],
+                password=new_pass if req.password else "",
+                domain_id=dom_row["stalwart_domain_id"] if dom_row else "",
+                display_name=new_name,
+                is_admin=bool(mb["is_admin"]),
+            )
+        await stalwart.set_user_forwarding(mb["email"], new_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep))
+        conn = db.get_conn()
+        conn.execute(
+            "UPDATE mailboxes SET display_name = ?, password_enc = ?, forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
+            (new_name, db.encrypt_str(new_pass), new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
+        )
+        conn.commit()
+        conn.close()
+        return {"ok": True}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/api/mailboxes/{email_addr}")
+async def api_delete_mailbox(email_addr: str, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    mb = _get_mailbox(email_addr)
+    if not mb:
+        raise HTTPException(status_code=404, detail="邮箱不存在")
+    try:
+        if mb.get("stalwart_account_id"):
+            await stalwart.delete_account(mb["stalwart_account_id"])
+    except Exception:
+        pass
+    conn = db.get_conn()
+    conn.execute("DELETE FROM mailboxes WHERE email = ?", (mb["email"],))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+# ---------------- Webmail (JMAP + Arbitrary Subdomain Send) ----------------
+
+def _resolve_active_mailbox(mailbox_email: str = "") -> dict[str, Any]:
+    if mailbox_email:
+        mb = _get_mailbox(mailbox_email)
+        if mb:
+            return mb
+    conn = db.get_conn()
+    row = conn.execute("SELECT * FROM mailboxes ORDER BY is_admin DESC, created_at ASC LIMIT 1").fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=400, detail="尚未创建任何邮箱，请先添加域名")
+    return dict(row)
+
+
+def _get_all_mailboxes() -> list[dict[str, Any]]:
+    conn = db.get_conn()
+    rows = conn.execute("SELECT * FROM mailboxes ORDER BY is_admin DESC, created_at ASC").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.get("/api/webmail/messages")
+async def webmail_list(
+    domain: str = "",
+    mailbox_email: str = "",
+    folder_role: str = "",
+    folder_id: str = "",
+    search: str = "",
+    limit: int = 50,
+    position: int = 0,
+    sess: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    all_mbs = _get_all_mailboxes()
+    if not all_mbs:
+        raise HTTPException(status_code=400, detail="尚未创建任何邮箱，请先添加域名")
+
+    dom_scope = domain.strip().lower()
+    mb_filter = mailbox_email.strip().lower()
+
+    if mb_filter:
+        target_mbs = [m for m in all_mbs if m["email"].lower() == mb_filter]
+        if not target_mbs:
+            target_mbs = [all_mbs[0]]
+    elif dom_scope and dom_scope != "all":
+        target_mbs = [m for m in all_mbs if m["domain"].lower() == dom_scope]
+    else:
+        dom_scope = "all"
+        target_mbs = list(all_mbs)
+
+    effective_role = (folder_role or "").strip().lower()
+    if not effective_role and not folder_id:
+        effective_role = "inbox"
+
+    target_emails = {m["email"].lower() for m in target_mbs}
+    use_folder_id = folder_id if len(target_mbs) == 1 else ""
+
+    async def _fetch_mb(mb: dict[str, Any]) -> dict[str, Any]:
+        pwd = db.decrypt_str(mb["password_enc"])
+        if mb["email"].lower() in target_emails:
+            try:
+                data = await stalwart.list_messages(
+                    mb["email"],
+                    pwd,
+                    mailbox_id=use_folder_id or None,
+                    folder_role=effective_role if not use_folder_id else None,
+                    search=search,
+                    limit=limit,
+                    position=position if len(target_mbs) == 1 else 0,
+                )
+                return {"mb": mb, "is_target": True, "data": data}
+            except Exception as e:
+                return {"mb": mb, "is_target": True, "error": str(e), "data": {"mailboxes": [], "messages": [], "total": 0}}
+        else:
+            try:
+                _, mbs = await stalwart.get_mailboxes(mb["email"], pwd)
+                return {"mb": mb, "is_target": False, "data": {"mailboxes": mbs}}
+            except Exception:
+                return {"mb": mb, "is_target": False, "data": {"mailboxes": []}}
+
+    results = await asyncio.gather(*[_fetch_mb(mb) for mb in all_mbs])
+
+    # Compute per-domain inbox stats across all managed domains
+    domain_stats: dict[str, dict[str, int]] = {}
+    for d in _get_all_domains():
+        domain_stats[d["domain"].lower()] = {"unread": 0, "total": 0}
+    all_unread = 0
+    all_total = 0
+
+    canonical_order = ["inbox", "sent", "drafts", "junk", "trash", "archive"]
+    agg_folders: dict[str, dict[str, Any]] = {}
+    merged_messages: list[dict[str, Any]] = []
+    total_count = 0
+    single_active_folder_id = ""
+    resolved_role = effective_role or "inbox"
+
+    for r in results:
+        mb = r["mb"]
+        dom_key = mb["domain"].lower()
+        domain_stats.setdefault(dom_key, {"unread": 0, "total": 0})
+        mbs_list = r["data"].get("mailboxes") or []
+        inbox_obj = next((f for f in mbs_list if (f.get("role") or "").lower() == "inbox"), None)
+        if inbox_obj:
+            u = int(inbox_obj.get("unreadEmails") or 0)
+            t = int(inbox_obj.get("totalEmails") or 0)
+            domain_stats[dom_key]["unread"] += u
+            domain_stats[dom_key]["total"] += t
+            all_unread += u
+            all_total += t
+
+        if not r["is_target"]:
+            continue
+
+        if len(target_mbs) == 1 and use_folder_id:
+            single_active_folder_id = r["data"].get("activeMailboxId") or use_folder_id
+            cur_f = next((f for f in mbs_list if f.get("id") == single_active_folder_id), None)
+            if cur_f and cur_f.get("role"):
+                resolved_role = cur_f["role"].lower()
+
+        for f in mbs_list:
+            role = (f.get("role") or "").lower()
+            key = role if role in canonical_order else (f.get("id") if len(target_mbs) == 1 else "")
+            if not key:
+                continue
+            if key not in agg_folders:
+                agg_folders[key] = {
+                    "id": f.get("id") if len(target_mbs) == 1 else key,
+                    "role": role or None,
+                    "name": f.get("name") or key,
+                    "unreadEmails": 0,
+                    "totalEmails": 0,
+                }
+            agg_folders[key]["unreadEmails"] += int(f.get("unreadEmails") or 0)
+            agg_folders[key]["totalEmails"] += int(f.get("totalEmails") or 0)
+
+        total_count += int(r["data"].get("total") or 0)
+        for msg in (r["data"].get("messages") or []):
+            msg["_mailbox_email"] = mb["email"]
+            msg["_domain"] = mb["domain"]
+            merged_messages.append(msg)
+
+    merged_messages.sort(key=lambda m: m.get("receivedAt") or "", reverse=True)
+    if len(target_mbs) > 1:
+        merged_messages = merged_messages[:limit]
+
+    folders_out = list(agg_folders.values())
+    folders_out.sort(
+        key=lambda f: canonical_order.index(f["role"]) if f.get("role") in canonical_order else 99
+    )
+
+    return {
+        "activeDomain": dom_scope or "all",
+        "mailbox_email": target_mbs[0]["email"] if len(target_mbs) == 1 else "",
+        "activeFolderRole": resolved_role,
+        "activeMailboxId": single_active_folder_id or resolved_role,
+        "mailboxes": folders_out,
+        "total": total_count,
+        "messages": merged_messages,
+        "domain_stats": domain_stats,
+        "all_unread": all_unread,
+        "all_total": all_total,
+    }
+
+
+@app.get("/api/webmail/messages/{msg_id}")
+async def webmail_detail(
+    msg_id: str,
+    mailbox_email: str = "",
+    sess: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    mb = _resolve_active_mailbox(mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        msg = await stalwart.get_message_detail(mb["email"], pwd, msg_id)
+        msg["_mailbox_email"] = mb["email"]
+        msg["_domain"] = mb["domain"]
+        return {"mailbox_email": mb["email"], "message": msg}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class MsgActionReq(BaseModel):
+    mailbox_email: str = ""
+    seen: Optional[bool] = None
+    flagged: Optional[bool] = None
+    move_to_mailbox_id: Optional[str] = None
+    move_to_role: Optional[str] = None
+    destroy: bool = False
+
+
+@app.post("/api/webmail/messages/{msg_id}/action")
+async def webmail_action(msg_id: str, req: MsgActionReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    mb = _resolve_active_mailbox(req.mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        res = await stalwart.update_message(
+            mb["email"],
+            pwd,
+            msg_id,
+            seen=req.seen,
+            flagged=req.flagged,
+            move_to_mailbox_id=req.move_to_mailbox_id,
+            move_to_role=req.move_to_role,
+            destroy=req.destroy,
+        )
+        return {"ok": True, "result": res}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class EmptyFolderReq(BaseModel):
+    mailbox_email: str = ""
+    domain: str = ""
+    folder_id: str = ""
+    folder_role: str = ""
+
+
+@app.post("/api/webmail/empty-folder")
+async def webmail_empty_folder(req: EmptyFolderReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    all_mbs = _get_all_mailboxes()
+    if req.mailbox_email:
+        targets = [_resolve_active_mailbox(req.mailbox_email)]
+    elif req.domain and req.domain.lower() != "all":
+        targets = [m for m in all_mbs if m["domain"].lower() == req.domain.lower()]
+    else:
+        targets = all_mbs
+
+    deleted_total = 0
+    try:
+        for mb in targets:
+            pwd = db.decrypt_str(mb["password_enc"])
+            data = await stalwart.list_messages(
+                mb["email"],
+                pwd,
+                mailbox_id=req.folder_id if (req.folder_id and len(targets) == 1) else None,
+                folder_role=req.folder_role or None,
+                limit=200,
+            )
+            ids = [m["id"] for m in data.get("messages", [])]
+            if ids:
+                sess_j = await stalwart.get_session(mb["email"], pwd)
+                acct = sess_j["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+                await stalwart.jmap_call(
+                    [["Email/set", {"accountId": acct, "destroy": ids}, "del0"]],
+                    using=["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+                    username=mb["email"],
+                    password=pwd,
+                )
+                deleted_total += len(ids)
+        return {"ok": True, "deleted": deleted_total}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/webmail/blob/{blob_id}")
+async def webmail_blob(
+    blob_id: str,
+    mailbox_email: str = "",
+    name: str = "attachment",
+    type: str = "application/octet-stream",
+    sess: dict = Depends(_require_admin),
+) -> Response:
+    mb = _resolve_active_mailbox(mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        content, ctype = await stalwart.download_blob(mb["email"], pwd, blob_id, name=name, content_type=type)
+        return Response(
+            content=content,
+            media_type=ctype,
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/webmail/recent-senders")
+async def webmail_recent_senders(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    conn = db.get_conn()
+    rows = conn.execute("SELECT address FROM recent_senders ORDER BY used_at DESC LIMIT 30").fetchall()
+    conn.close()
+    return {"senders": [r["address"] for r in rows]}
+
+
+@app.post("/api/webmail/send")
+async def webmail_send(
+    from_addr: str = Form(...),
+    to: str = Form(...),
+    subject: str = Form(""),
+    body_text: str = Form(""),
+    body_html: str = Form(""),
+    cc: str = Form(""),
+    bcc: str = Form(""),
+    in_reply_to: str = Form(""),
+    references: str = Form(""),
+    mailbox_email: str = Form(""),
+    files: list[UploadFile] = File(default=[]),
+    sess: dict = Depends(_require_admin),
+) -> dict[str, Any]:
+    mb = _find_auth_mailbox_for_from(from_addr, preferred_mailbox=mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    to_list = [x.strip() for x in re.split(r"[,;\n]+", to) if x.strip()]
+    cc_list = [x.strip() for x in re.split(r"[,;\n]+", cc) if x.strip()]
+    bcc_list = [x.strip() for x in re.split(r"[,;\n]+", bcc) if x.strip()]
+
+    atts: list[tuple[str, bytes, str]] = []
+    for f in files or []:
+        if f.filename:
+            data = await f.read()
+            atts.append((f.filename, data, f.content_type or "application/octet-stream"))
+
+    try:
+        res = await stalwart.send_mail_smtp_and_archive(
+            auth_user=mb["email"],
+            auth_password=pwd,
+            from_addr=from_addr.strip(),
+            to_addrs=to_list,
+            subject=subject,
+            body_text=body_text,
+            body_html=body_html,
+            cc_addrs=cc_list,
+            bcc_addrs=bcc_list,
+            in_reply_to=in_reply_to.strip(),
+            references=references.strip(),
+            attachments=atts,
+        )
+        _, pure_from = email.utils.parseaddr(from_addr)
+        db.record_recent_sender(pure_from)
+        return res
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ---------------- External API Tokens & Automation API (/api/v1) ----------------
+
+class CreateTokenReq(BaseModel):
+    name: str = "default"
+
+
+@app.get("/api/tokens")
+async def list_tokens(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    conn = db.get_conn()
+    rows = conn.execute("SELECT id, name, prefix, created_at FROM api_tokens ORDER BY created_at DESC").fetchall()
+    conn.close()
+    return {"tokens": [dict(r) for r in rows]}
+
+
+@app.post("/api/tokens")
+async def create_token(req: CreateTokenReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    raw = "wm_" + secrets.token_urlsafe(32)
+    tid = secrets.token_hex(8)
+    thash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    conn = db.get_conn()
+    conn.execute(
+        "INSERT INTO api_tokens (id, name, token_hash, prefix, created_at) VALUES (?, ?, ?, ?, ?)",
+        (tid, req.name.strip() or "default", thash, raw[:10] + "...", int(time.time())),
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": tid, "name": req.name, "token": raw}
+
+
+@app.delete("/api/tokens/{tid}")
+async def delete_token(tid: str, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+    conn = db.get_conn()
+    conn.execute("DELETE FROM api_tokens WHERE id = ?", (tid,))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+class ApiSendReq(BaseModel):
+    from_addr: str
+    to: list[str]
+    subject: str = ""
+    body_text: str = ""
+    body_html: str = ""
+    cc: list[str] = []
+    bcc: list[str] = []
+
+
+@app.post("/api/v1/mail/send")
+async def api_v1_send(req: ApiSendReq, tok: dict = Depends(_require_api_token)) -> dict[str, Any]:
+    mb = _find_auth_mailbox_for_from(req.from_addr)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        res = await stalwart.send_mail_smtp_and_archive(
+            auth_user=mb["email"],
+            auth_password=pwd,
+            from_addr=req.from_addr.strip(),
+            to_addrs=req.to,
+            subject=req.subject,
+            body_text=req.body_text,
+            body_html=req.body_html,
+            cc_addrs=req.cc,
+            bcc_addrs=req.bcc,
+        )
+        _, pure_from = email.utils.parseaddr(req.from_addr)
+        db.record_recent_sender(pure_from)
+        return res
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/v1/mail/messages")
+async def api_v1_messages(
+    mailbox_email: str = "",
+    search: str = "",
+    limit: int = 20,
+    tok: dict = Depends(_require_api_token),
+) -> dict[str, Any]:
+    mb = _resolve_active_mailbox(mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    return await stalwart.list_messages(mb["email"], pwd, search=search, limit=limit)
+
+
+@app.get("/api/v1/mail/messages/{msg_id}")
+async def api_v1_message_detail(
+    msg_id: str,
+    mailbox_email: str = "",
+    tok: dict = Depends(_require_api_token),
+) -> dict[str, Any]:
+    mb = _resolve_active_mailbox(mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    return await stalwart.get_message_detail(mb["email"], pwd, msg_id)

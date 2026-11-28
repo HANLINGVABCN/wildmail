@@ -1,0 +1,228 @@
+import base64
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from cryptography.fernet import Fernet
+
+
+DATA_DIR = Path(os.environ.get("WILDMAIL_DATA_DIR", "/data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "wildmail.db"
+KEY_PATH = DATA_DIR / ".master.key"
+
+
+def _get_fernet() -> Fernet:
+    env_key = os.environ.get("WILDMAIL_SECRET_KEY", "").strip()
+    if env_key:
+        digest = hashlib.sha256(env_key.encode("utf-8")).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))
+    if KEY_PATH.exists():
+        raw = KEY_PATH.read_bytes().strip()
+        return Fernet(raw)
+    raw = Fernet.generate_key()
+    KEY_PATH.write_bytes(raw)
+    try:
+        os.chmod(KEY_PATH, 0o600)
+    except OSError:
+        pass
+    return Fernet(raw)
+
+
+_FERNET = _get_fernet()
+
+
+def encrypt_str(value: str) -> str:
+    if not value:
+        return ""
+    return _FERNET.encrypt(value.encode("utf-8")).decode("ascii")
+
+
+def decrypt_str(token: str) -> str:
+    if not token:
+        return ""
+    return _FERNET.decrypt(token.encode("ascii")).decode("utf-8")
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return f"scrypt${base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        scheme, salt_b64, dk_b64 = stored.split("$")
+        if scheme != "scrypt":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(dk_b64)
+        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+        return secrets.compare_digest(actual, expected)
+    except Exception:
+        return False
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db() -> None:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            pending_2fa INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS domains (
+            domain TEXT PRIMARY KEY,
+            stalwart_domain_id TEXT DEFAULT '',
+            mail_hostname TEXT NOT NULL,
+            catchall_enabled INTEGER NOT NULL DEFAULT 1,
+            wildcard_subdomain_enabled INTEGER NOT NULL DEFAULT 1,
+            wildcard_send_enabled INTEGER NOT NULL DEFAULT 1,
+            catchall_target TEXT NOT NULL,
+            forward_enabled INTEGER NOT NULL DEFAULT 0,
+            forward_to TEXT DEFAULT '',
+            forward_keep_copy INTEGER NOT NULL DEFAULT 1,
+            dkim_selector TEXT DEFAULT '',
+            dkim_public_key TEXT DEFAULT '',
+            cf_zone_id TEXT DEFAULT '',
+            cf_zone_name TEXT DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS mailboxes (
+            email TEXT PRIMARY KEY,
+            domain TEXT NOT NULL,
+            stalwart_account_id TEXT DEFAULT '',
+            display_name TEXT DEFAULT '',
+            password_enc TEXT NOT NULL,
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            forward_enabled INTEGER NOT NULL DEFAULT 0,
+            forward_to TEXT DEFAULT '',
+            forward_keep_copy INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS recent_senders (
+            address TEXT PRIMARY KEY,
+            used_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS api_tokens (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            token_hash TEXT NOT NULL,
+            prefix TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_setting(key: str, default: Any = None) -> Any:
+    conn = get_conn()
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    conn.close()
+    if not row:
+        return default
+    try:
+        return json.loads(row["value"])
+    except Exception:
+        return row["value"]
+
+
+def set_setting(key: str, value: Any) -> None:
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, json.dumps(value, ensure_ascii=False)),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_secret_setting(key: str, default: str = "") -> str:
+    enc = get_setting(key, "")
+    if not enc:
+        return default
+    try:
+        return decrypt_str(enc)
+    except Exception:
+        return default
+
+
+def set_secret_setting(key: str, value: str) -> None:
+    set_setting(key, encrypt_str(value) if value else "")
+
+
+def create_session(username: str, pending_2fa: bool = False, ttl_seconds: int = 86400 * 7) -> str:
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO sessions (token, username, pending_2fa, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+        (token, username, 1 if pending_2fa else 0, now, now + ttl_seconds),
+    )
+    conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+    conn.commit()
+    conn.close()
+    return token
+
+
+def get_session(token: str) -> Optional[dict]:
+    if not token:
+        return None
+    now = int(time.time())
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM sessions WHERE token = ? AND expires_at > ?", (token, now)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def promote_session(token: str) -> None:
+    conn = get_conn()
+    conn.execute("UPDATE sessions SET pending_2fa = 0 WHERE token = ?", (token,))
+    conn.commit()
+    conn.close()
+
+
+def delete_session(token: str) -> None:
+    conn = get_conn()
+    conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    conn.commit()
+    conn.close()
+
+
+def record_recent_sender(address: str) -> None:
+    addr = address.strip().lower()
+    if not addr or "@" not in addr:
+        return
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO recent_senders (address, used_at) VALUES (?, ?) ON CONFLICT(address) DO UPDATE SET used_at = excluded.used_at",
+        (addr, int(time.time())),
+    )
+    conn.commit()
+    conn.close()
