@@ -6,10 +6,10 @@
 
 ## 一键部署（执行后依次填账号、密码、端口，装完直接登录）
 
-在全新 Linux VPS（Debian / Ubuntu，root 权限）里粘贴下面这一行，把 `你的GitHub_Token` 换掉回车：
+在全新 Linux VPS（Debian / Ubuntu，root 权限）里粘贴运行：
 
 ```bash
-T=你的GitHub_Token; curl -fsSL -H "Authorization: token $T" https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh | GH_TOKEN="$T" bash
+curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh | bash
 ```
 
 运行后会依次问你 3 个问题（直接回车用默认值）：
@@ -37,8 +37,7 @@ T=你的GitHub_Token; curl -fsSL -H "Authorization: token $T" https://raw.github
 | `--user` / `-u` | 网页登录管理员账号（至少 2 位） | `admin` |
 | `--pass` / `-p` | 网页登录管理员密码（至少 6 位，不填会自动随机生成并打印） | 自动生成 |
 | `--port` / `-P` | 网页管理面板端口（如 `80`、`8080`、`9000`） | `80` |
-| `--token` / `-t` | GitHub Token（私人仓库一键拉取代码时使用） | 无 |
-| `--reset-pass` | 已有服务器上强制用 `--user` 和 `--pass` 重置管理员密码 | 关闭 |
+| `--reset-pass` | 已有服务器上强制用新账号密码重置管理员 | 关闭 |
 | `--disable-2fa` | 忘记验证器时紧急关闭管理员 2FA | 关闭 |
 | `--dir` / `-d` | 指定安装目录 | `/opt/wildmail` |
 

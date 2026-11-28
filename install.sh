@@ -35,7 +35,6 @@ WildMail 一键部署脚本
   -u, --user <账号>       网页登录管理员账号（默认: admin）
   -p, --pass <密码>       网页登录管理员密码（至少 6 位；回车则自动生成）
   -P, --port <端口>       网页管理面板端口（默认: 80）
-  -t, --token <Token>     GitHub Token（从私人仓库拉取代码时需要）
   -d, --dir <目录>        安装目录（默认: /opt/wildmail）
       --reset-pass        已有服务器上强制用新账号密码覆盖旧管理员
       --disable-2fa       紧急关闭管理员 2FA 二次验证
@@ -226,7 +225,7 @@ else
     mkdir -p "$(dirname "$INSTALL_DIR")"
     log "正在从 GitHub 克隆仓库到 ${INSTALL_DIR}..."
     if ! git ${GIT_AUTH_ARGS[@]+"${GIT_AUTH_ARGS[@]}"} clone --depth 1 -b "$BRANCH" "$REPO_URL" "$INSTALL_DIR"; then
-      err "拉取仓库失败！如果是私人仓库，请确认已填入有效的 GitHub Token"
+      err "拉取仓库失败，请检查网络连接或仓库访问权限"
     fi
   fi
 fi
