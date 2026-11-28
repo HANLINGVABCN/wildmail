@@ -4,7 +4,9 @@
 
 ---
 
-## 一键部署（执行后依次填账号、密码、端口，装完直接登录）
+## 部署方式
+
+### 方式一：一键脚本部署（执行后依次填账号、密码、端口，装完直接登录）
 
 在全新 Linux VPS（Debian / Ubuntu，root 权限）里粘贴运行：
 
@@ -29,6 +31,72 @@ curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.
 > bash install.sh --reset-pass
 > bash install.sh --disable-2fa
 > ```
+
+### 方式二：直接用 `docker-compose.yml` 文件编排（无需 `.env`，适合 1Panel / 宝塔 / Portainer）
+
+把项目放到服务器目录（例如 `/opt/wildmail`）后，直接打开根目录的 `docker-compose.yml`，改掉下面带 `←` 注释的几行即可（不用建 `.env` 文件）：
+
+```yaml
+services:
+  stalwart:
+    image: stalwartlabs/stalwart:latest
+    container_name: wildmail-stalwart
+    restart: unless-stopped
+    environment:
+      - STALWART_RECOVERY_ADMIN=admin:改为一串随机内部密码   # ← 与下面 wildmail 里的保持一致
+    ports:
+      - "25:25"
+      - "465:465"
+      - "587:587"
+      - "143:143"
+      - "993:993"
+      - "4190:4190"
+    volumes:
+      - stalwart-etc:/etc/stalwart
+      - stalwart-var:/var/lib/stalwart
+    networks:
+      - wildmail-net
+
+  wildmail:
+    build: ./app
+    container_name: wildmail-panel
+    restart: unless-stopped
+    depends_on:
+      - stalwart
+    environment:
+      - STALWART_URL=http://stalwart:8080
+      - STALWART_SMTP_HOST=stalwart
+      - STALWART_ADMIN_USER=admin
+      - STALWART_ADMIN_PASS=改为一串随机内部密码             # ← 与上面 stalwart 里的保持一致
+      - WILDMAIL_DATA_DIR=/data
+      - WILDMAIL_SECRET_KEY=改为一串随机加密密钥             # ← 随便填一串长随机字符（可选）
+      - WILDMAIL_ADMIN_USER=admin                           # ← 改成你的网页登录账号
+      - WILDMAIL_ADMIN_PASS=你的登录密码                     # ← 改成你的网页登录密码（至少 6 位）
+      - PUBLIC_IP=                                          # ← 留空自动探测服务器公网 IPv4
+    ports:
+      - "8080:3000"                                         # ← 冒号左边改成你的网页端口（如 80 或 8080）
+    volumes:
+      - panel-data:/data
+    networks:
+      - wildmail-net
+
+volumes:
+  stalwart-etc:
+  stalwart-var:
+  panel-data:
+
+networks:
+  wildmail-net:
+    driver: bridge
+```
+
+保存后在项目目录运行（或在 1Panel / 宝塔编排里直接启动）：
+
+```bash
+docker compose up -d --build
+```
+
+启动完成后打开 `http://<你的服务器IP>:<你填的网页端口>`，直接用上面填的账号密码登录。
 
 ### 一键脚本常用参数
 
