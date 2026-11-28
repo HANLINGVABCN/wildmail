@@ -32,9 +32,9 @@ curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.
 > bash install.sh --disable-2fa
 > ```
 
-### 方式二：直接用 `docker-compose.yml` 文件编排（无需 `.env`，适合 1Panel / 宝塔 / Portainer）
+### 方式二：直接用 `docker-compose.yml` 文件编排（无需 `.env`，适合 1Panel / 宝塔 / 反代部署）
 
-把项目放到服务器目录（例如 `/opt/wildmail`）后，直接打开根目录的 `docker-compose.yml`，改掉下面带 `←` 注释的几行即可（不用建 `.env` 文件）：
+把项目放到服务器目录（例如 `/opt/wildmail`）后，直接把根目录 `docker-compose.yml` 替换成下面内容即可运行（按需改登录密码和端口）：
 
 ```yaml
 services:
@@ -43,7 +43,7 @@ services:
     container_name: wildmail-stalwart
     restart: unless-stopped
     environment:
-      - STALWART_RECOVERY_ADMIN=admin:改为一串随机内部密码   # ← 与下面 wildmail 里的保持一致
+      - STALWART_RECOVERY_ADMIN=admin:Wm8kP3xQ9vR2nL7tB5cH4jF6
     ports:
       - "25:25"
       - "465:465"
@@ -67,14 +67,14 @@ services:
       - STALWART_URL=http://stalwart:8080
       - STALWART_SMTP_HOST=stalwart
       - STALWART_ADMIN_USER=admin
-      - STALWART_ADMIN_PASS=改为一串随机内部密码             # ← 与上面 stalwart 里的保持一致
+      - STALWART_ADMIN_PASS=Wm8kP3xQ9vR2nL7tB5cH4jF6
       - WILDMAIL_DATA_DIR=/data
-      - WILDMAIL_SECRET_KEY=改为一串随机加密密钥             # ← 随便填一串长随机字符（可选）
-      - WILDMAIL_ADMIN_USER=admin                           # ← 改成你的网页登录账号
-      - WILDMAIL_ADMIN_PASS=你的登录密码                     # ← 改成你的网页登录密码（至少 6 位）
-      - PUBLIC_IP=                                          # ← 留空自动探测服务器公网 IPv4
+      - WILDMAIL_SECRET_KEY=f4a9c2e7b1d80365a4e9f2c7b8d1035a9e4c7f2b1d80365a4e9f2c7b8d1035a9
+      - WILDMAIL_ADMIN_USER=admin
+      - WILDMAIL_ADMIN_PASS=Admin123456
+      - PUBLIC_IP=
     ports:
-      - "8080:3000"                                         # ← 冒号左边改成你的网页端口（如 80 或 8080）
+      - "127.0.0.1:8080:3000"   # 仅本机监听供 Nginx/Caddy/1Panel 反代；如需 IP 直连去掉 127.0.0.1:
     volumes:
       - panel-data:/data
     networks:
@@ -96,7 +96,7 @@ networks:
 docker compose up -d --build
 ```
 
-启动完成后打开 `http://<你的服务器IP>:<你填的网页端口>`，直接用上面填的账号密码登录。
+将你的网页域名反代到 `http://127.0.0.1:8080` 后，打开即可用 `admin` / `Admin123456` 直接登录（建议登录后修改密码）。
 
 ### 一键脚本常用参数
 
