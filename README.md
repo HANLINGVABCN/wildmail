@@ -4,9 +4,31 @@
 
 ---
 
-## 部署方式（Docker Compose 编排）
+## 部署步骤（Docker Compose 编排）
 
-将项目放到服务器目录（例如 `/opt/wildmail`）后，打开根目录的 `docker-compose.yml`，在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你的网页登录账号和密码即可（其他内部密钥与参数均有默认值，无需填写）：
+### 第 1 步：安装 Docker（已安装可跳过）
+
+```bash
+curl -fsSL https://get.docker.com | sh
+systemctl enable --now docker
+```
+
+### 第 2 步：把项目放到 `/opt/wildmail`
+
+```bash
+git clone https://github.com/HANLINGVABCN/wildmail.git /opt/wildmail
+cd /opt/wildmail
+```
+
+> 也可以直接用 SFTP 把项目文件夹上传到 `/opt/wildmail`，再执行 `cd /opt/wildmail`。
+
+### 第 3 步：编辑 `docker-compose.yml` 填账号和密码
+
+```bash
+nano docker-compose.yml
+```
+
+在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你的网页登录账号和密码（其他内部密钥与参数均有默认值，无需填写）：
 
 ```yaml
 services:
@@ -55,15 +77,25 @@ networks:
     driver: bridge
 ```
 
-保存后在项目目录启动（或在 1Panel / 宝塔编排里直接启动）：
-
-```bash
-docker compose up -d --build
-```
-
-将你的网页域名反代到 `http://127.0.0.1:8080` 后，打开即可用上面填写的账号密码直接登录（如果两项都留空，首次打开会自动进入网页初始化向导）。
+改完按 `Ctrl + O` → 回车保存 → `Ctrl + X` 退出编辑器。
 
 > 需要自定义内部密钥、多 IP 绑定、重置密码或关闭 2FA，请查看 👉 **[完整环境变量与高级配置说明](docs/ENV_REFERENCE.md)**。
+
+### 第 4 步：启动容器并检查状态
+
+```bash
+cd /opt/wildmail
+docker compose up -d --build
+docker ps
+```
+
+看到 `wildmail-stalwart` 和 `wildmail-panel` 两个容器状态都是 `Up` 即启动成功。
+
+### 第 5 步：反代访问并登录
+
+- 在 Nginx / Caddy / 1Panel / 宝塔 中，将你的网页域名反向代理到 `http://127.0.0.1:8080`。
+- 浏览器打开你的网页域名，直接用第 3 步填的账号密码登录（如果两项都留空，首次打开会自动进入网页初始化向导）。
+- 如不想配反代、希望直接用 `http://<服务器IP>:8080` 访问，只需在第 3 步把 `"127.0.0.1:8080:3000"` 改成 `"8080:3000"`（或 `"80:3000"`），再执行一次 `docker compose up -d`。
 
 ### 日常维护命令
 
@@ -73,9 +105,15 @@ cd /opt/wildmail
 # 无损升级（保留全部邮件、账号与证书）
 git pull && docker compose up -d --build
 
-# 重启服务 / 查看日志
+# 重启服务
 docker compose restart
+
+# 停止服务（不会删数据）
+docker compose down
+
+# 查看面板 / 邮局日志
 docker compose logs -f --tail 100 wildmail
+docker compose logs -f --tail 100 stalwart
 ```
 
 > ⚠️ 切勿执行 `docker compose down -v`，带 `-v` 会清空邮件、证书与配置数据卷。
