@@ -75,6 +75,27 @@ yaml_escape() {
   printf "'%s'" "$s"
 }
 
+has_dotenv_var() {
+  local dir="$1"
+  local key="$2"
+  [ -f "$dir/.env" ] && grep -qE "^[[:space:]]*${key}[[:space:]]*=[[:space:]]*[^[:space:]#]+" "$dir/.env" 2>/dev/null
+}
+
+extract_compose_env_val() {
+  local file="$1"
+  local key="$2"
+  local raw=""
+  [ -f "$file" ] || return 0
+  raw="$(grep -E "^[[:space:]]*(-[[:space:]]*)?${key}[[:space:]]*[:=]" "$file" 2>/dev/null | head -n1 | sed -E "s/^[[:space:]]*(-[[:space:]]*)?${key}[[:space:]]*[:=][[:space:]]*//; s/[[:space:]]+$//" || true)"
+  raw="${raw#\'}"
+  raw="${raw%\'}"
+  raw="${raw#\"}"
+  raw="${raw%\"}"
+  raw="${raw//\'\'/\'}"
+  raw="${raw//\$\$/\$}"
+  printf "%s" "$raw"
+}
+
 echo -e "${BOLD}${BLUE}"
 echo "=============================================="
 echo "   📮 WildMail 泛子域自建邮局 · 交互式安装向导"
@@ -323,11 +344,39 @@ else
   PORT_BIND="127.0.0.1:${WEB_PORT}:3000"
 fi
 
-# 6. 内部 Stalwart 通信密码（新装自动生成高强度随机密码；重配保留原有密码避免冲突）
-if [ -n "$EXISTING_INTERNAL_PASS" ]; then
+# 6. 内部 Stalwart 通信密码 & 保留 .env / 自定义环境变量（防止重写丢掉 WILDMAIL_SECRET_KEY 或误转义 ${STALWART_ADMIN_PASS}）
+USE_DOTENV_STALWART_PASS="0"
+if has_dotenv_var "$INSTALL_DIR" "STALWART_ADMIN_PASS"; then
+  USE_DOTENV_STALWART_PASS="1"
+fi
+
+if [ "$USE_DOTENV_STALWART_PASS" = "1" ]; then
+  INTERNAL_PASS=""
+elif [ -n "$EXISTING_INTERNAL_PASS" ]; then
   INTERNAL_PASS="$EXISTING_INTERNAL_PASS"
 else
   INTERNAL_PASS="$(gen_rand 28)"
+fi
+
+PRESERVED_ENV_NAMES=()
+EXTRA_ENV_LINES=""
+for EXTRA_KEY in WILDMAIL_SECRET_KEY PUBLIC_IP WILDMAIL_ENABLE_DOCS WILDMAIL_DISABLE_IP_BAN; do
+  if has_dotenv_var "$INSTALL_DIR" "$EXTRA_KEY"; then
+    EXTRA_ENV_LINES="${EXTRA_ENV_LINES}      ${EXTRA_KEY}: \"\${${EXTRA_KEY}}\""$'\n'
+    PRESERVED_ENV_NAMES+=("${EXTRA_KEY}(.env)")
+  elif [ "$HAS_EXISTING_COMPOSE" = "1" ]; then
+    INLINE_VAL="$(extract_compose_env_val "$INSTALL_DIR/docker-compose.yml" "$EXTRA_KEY")"
+    if [ -n "$INLINE_VAL" ] && [[ "$INLINE_VAL" != \$* ]]; then
+      EXTRA_ENV_LINES="${EXTRA_ENV_LINES}      ${EXTRA_KEY}: $(yaml_escape "$INLINE_VAL")"$'\n'
+      PRESERVED_ENV_NAMES+=("${EXTRA_KEY}")
+    fi
+  fi
+done
+if [ "$USE_DOTENV_STALWART_PASS" = "1" ]; then
+  PRESERVED_ENV_NAMES=("STALWART_ADMIN_PASS(.env)" "${PRESERVED_ENV_NAMES[@]}")
+fi
+if [ "${#PRESERVED_ENV_NAMES[@]}" -gt 0 ]; then
+  info "已自动保留原有密钥与扩展变量：${PRESERVED_ENV_NAMES[*]}"
 fi
 
 # 7. 判断是否需要写入/更新 docker-compose.yml（已有配置且无变更时绝不覆盖原文件）
@@ -363,8 +412,13 @@ if [ "$NEED_WRITE_COMPOSE" = "1" ]; then
 
   ENV_ADMIN_USER="      WILDMAIL_ADMIN_USER: $(yaml_escape "$ADMIN_USER")"
   ENV_ADMIN_PASS="      WILDMAIL_ADMIN_PASS: $(yaml_escape "$ADMIN_PASS")"
-  ENV_STALWART_PASS="      STALWART_ADMIN_PASS: $(yaml_escape "$INTERNAL_PASS")"
-  ENV_RECOVERY="      STALWART_RECOVERY_ADMIN: $(yaml_escape "admin:${INTERNAL_PASS}")"
+  if [ "$USE_DOTENV_STALWART_PASS" = "1" ]; then
+    ENV_STALWART_PASS='      STALWART_ADMIN_PASS: "${STALWART_ADMIN_PASS}"'
+    ENV_RECOVERY='      STALWART_RECOVERY_ADMIN: "admin:${STALWART_ADMIN_PASS}"'
+  else
+    ENV_STALWART_PASS="      STALWART_ADMIN_PASS: $(yaml_escape "$INTERNAL_PASS")"
+    ENV_RECOVERY="      STALWART_RECOVERY_ADMIN: $(yaml_escape "admin:${INTERNAL_PASS}")"
+  fi
 
   cat > "$INSTALL_DIR/docker-compose.yml" <<EOF
 services:
@@ -397,6 +451,7 @@ ${IMAGE_BLOCK}
 ${ENV_ADMIN_USER}
 ${ENV_ADMIN_PASS}
 ${ENV_STALWART_PASS}
+${EXTRA_ENV_LINES%$'\n'}
     ports:
       - "${PORT_BIND}"
     volumes:
