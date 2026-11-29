@@ -58,11 +58,13 @@ ask_secret() {
 
 gen_rand() {
   local len="${1:-24}"
+  local out=""
   if command -v openssl >/dev/null 2>&1; then
-    openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c "$len"
+    out="$(openssl rand -base64 64 | tr -dc 'A-Za-z0-9')"
   else
-    tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "$len"
+    out="$(dd if=/dev/urandom bs=64 count=1 2>/dev/null | od -An -tx1 | tr -dc '0-9a-f')"
   fi
+  printf "%s" "${out:0:$len}"
 }
 
 yaml_escape() {
@@ -110,22 +112,42 @@ fi
 INSTALL_DIR="$(ask '1) 安装目录' "$DEFAULT_DIR")"
 mkdir -p "$INSTALL_DIR"
 
-# 如果目录已有 docker-compose.yml，保留原有内部通信密码避免与已有 stalwart 卷不一致
+# 如果目录已有 docker-compose.yml：
+# - 若只是刚 git clone 下来的默认模板且尚未创建过容器，则直接按向导生成全新随机内部密码；
+# - 若已部署过，则保留原有内部通信密码避免与已有 stalwart 卷不一致。
 EXISTING_INTERNAL_PASS=""
 if [ -f "$INSTALL_DIR/docker-compose.yml" ]; then
-  warn "检测到 $INSTALL_DIR/docker-compose.yml 已存在（重新生成不会删除邮件数据卷）。"
-  EXISTING_INTERNAL_PASS="$(grep -E 'STALWART_RECOVERY_ADMIN' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null | head -n1 | sed -E "s/.*admin://; s/['\"[:space:]]+$//" || true)"
-  ans_ov="$(ask '是否重新配置并覆盖 docker-compose.yml？(y/n)' 'y')"
-  if [[ ! "$ans_ov" =~ ^[Yy]$ ]]; then
-    info "保留现有配置，直接启动/升级服务..."
-    cd "$INSTALL_DIR"
-    if grep -qE '^\s*build:' docker-compose.yml; then
-      docker compose up -d --build
-    else
-      docker compose pull && docker compose up -d
+  HAS_STALWART_CONTAINER="0"
+  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'wildmail-stalwart'; then
+    HAS_STALWART_CONTAINER="1"
+  fi
+  IS_REPO_TEMPLATE="0"
+  if grep -q 'wildmail-internal-admin-change-me' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null; then
+    IS_REPO_TEMPLATE="1"
+  fi
+
+  if [ "$IS_REPO_TEMPLATE" = "1" ] && [ "$HAS_STALWART_CONTAINER" = "0" ]; then
+    info "检测到仓库默认模板 docker-compose.yml，将按本次向导输入生成专属配置与随机内部密码。"
+  else
+    warn "检测到 $INSTALL_DIR/docker-compose.yml 已存在（重新生成不会删除邮件数据卷）。"
+    RAW_INTERNAL="$(grep -E 'STALWART_RECOVERY_ADMIN' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null | head -n1 | sed -E "s/.*admin://; s/[[:space:]]+$//" || true)"
+    RAW_INTERNAL="${RAW_INTERNAL%\'}"
+    RAW_INTERNAL="${RAW_INTERNAL%\"}"
+    RAW_INTERNAL="${RAW_INTERNAL//\'\'/\'}"
+    RAW_INTERNAL="${RAW_INTERNAL//\$\$/\$}"
+    EXISTING_INTERNAL_PASS="$RAW_INTERNAL"
+    ans_ov="$(ask '是否重新配置并覆盖 docker-compose.yml？(y/n)' 'y')"
+    if [[ ! "$ans_ov" =~ ^[Yy]$ ]]; then
+      info "保留现有配置，直接启动/升级服务..."
+      cd "$INSTALL_DIR"
+      if grep -qE '^\s*build:' docker-compose.yml; then
+        docker compose up -d --build
+      else
+        docker compose pull && docker compose up -d
+      fi
+      docker ps --format 'table {{.Names}}\t{{.Status}}'
+      exit 0
     fi
-    docker ps --format 'table {{.Names}}\t{{.Status}}'
-    exit 0
   fi
 fi
 
