@@ -21,6 +21,7 @@ import cloudflare_dns as cfdns
 import db
 from ai_api import build_ai_router
 from invites import build_invite_router, count_pending_applications
+from ip_guard import default_rules, ip_guard, normalize_ip_or_cidr
 from security import (
     build_content_disposition,
     get_client_ip,
@@ -45,9 +46,7 @@ app.include_router(build_ai_router(stalwart))
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-@app.middleware("http")
-async def security_headers_middleware(request: Request, call_next):
-    response = await call_next(request)
+def _apply_security_headers(response: Response) -> Response:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -55,9 +54,80 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    t0 = time.monotonic()
+    client_ip = get_client_ip(request)
+    path = request.url.path or "/"
+    method = request.method or "GET"
+    ua = request.headers.get("user-agent", "")
+
+    # Always allow ACME HTTP-01 challenge so TLS renewal never breaks
+    if not path.startswith("/.well-known/acme-challenge/"):
+        ban = ip_guard.check_ban(client_ip)
+        if ban:
+            if ip_guard.should_log_blocked(client_ip):
+                ip_guard.log_event(
+                    ip=client_ip,
+                    method=method,
+                    path=path,
+                    status_code=403,
+                    event_type="banned_block",
+                    user_agent=ua,
+                    detail=ban.get("reason") or "IP 已被封禁",
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                )
+            return _apply_security_headers(
+                JSONResponse(status_code=403, content={"detail": "您的 IP 已被安全策略封禁，禁止访问"})
+            )
+
+    response = await call_next(request)
+    _apply_security_headers(response)
+
+    if not path.startswith("/.well-known/acme-challenge/"):
+        status = response.status_code
+        ev = ip_guard.classify_event(path, status)
+        latency_ms = int((time.monotonic() - t0) * 1000)
+
+        audit_user = str(getattr(request.state, "audit_user", "") or "")
+        if not audit_user:
+            sess_tok = request.cookies.get("wildmail_session", "")
+            if sess_tok:
+                sess = db.get_session(sess_tok)
+                if sess:
+                    audit_user = str(sess.get("mailbox_email") or sess.get("username") or "")
+
+        # Skip noisy self-refreshing GET calls on the IP guard viewer itself when healthy
+        is_guard_poll = method == "GET" and status < 400 and path in (
+            "/api/security/ip-guard/logs",
+            "/api/security/ip-guard/overview",
+        )
+        if not is_guard_poll:
+            ip_guard.log_event(
+                ip=client_ip,
+                method=method,
+                path=path,
+                status_code=status,
+                event_type=ev,
+                username=audit_user,
+                user_agent=ua,
+                latency_ms=latency_ms,
+            )
+            ip_guard.evaluate_rules(
+                client_ip=client_ip,
+                event_type=ev,
+                path=path,
+                status_code=status,
+                user_agent=ua,
+            )
+
+    return response
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
     db.init_db()
+    ip_guard.reload()
     env_user = os.getenv("WILDMAIL_ADMIN_USER", "").strip()
     env_pass = os.getenv("WILDMAIL_ADMIN_PASS", "")
     force_reset = os.getenv("WILDMAIL_ADMIN_RESET", "").strip().lower() in ("1", "true", "yes")
@@ -475,6 +545,176 @@ async def change_admin_password(req: ChangePasswordReq, sess: dict = Depends(_re
     return {"ok": True}
 
 
+# ---------------- IP Access Log & Auto-Ban Firewall ----------------
+
+class IPGuardConfigReq(BaseModel):
+    enabled: bool = True
+    log_all_requests: bool = True
+    log_retention_days: int = 30
+    log_max_rows: int = 5000
+    trust_loopback_exempt: bool = True
+    rules: list[dict[str, Any]] = []
+
+
+class IPBanReq(BaseModel):
+    ip: str
+    reason: str = ""
+    ban_minutes: int = 60
+
+
+class IPWhitelistReq(BaseModel):
+    ip: str
+    note: str = ""
+
+
+class IPClearBansReq(BaseModel):
+    mode: str = "expired"
+
+
+@app.get("/api/security/ip-guard/overview")
+async def api_ip_guard_overview(request: Request, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    your_ip = get_client_ip(request)
+    bans = ip_guard.list_bans()
+    whitelist = ip_guard.list_whitelist()
+    return {
+        "ok": True,
+        "your_ip": your_ip,
+        "your_ip_whitelisted": ip_guard.is_whitelisted(your_ip),
+        "env_disabled": ip_guard.is_env_disabled(),
+        "config": ip_guard.get_config(),
+        "bans": bans,
+        "whitelist": whitelist,
+        "stats": ip_guard.get_stats(),
+    }
+
+
+@app.put("/api/security/ip-guard/config")
+async def api_ip_guard_save_config(req: IPGuardConfigReq, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    try:
+        cfg = ip_guard.save_config(req.model_dump())
+        return {"ok": True, "config": cfg}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/security/ip-guard/config/reset-rules")
+async def api_ip_guard_reset_rules(sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    cur = ip_guard.get_config()
+    cur["rules"] = default_rules()
+    cfg = ip_guard.save_config(cur)
+    return {"ok": True, "config": cfg}
+
+
+@app.post("/api/security/ip-guard/bans")
+async def api_ip_guard_ban_ip(
+    req: IPBanReq,
+    request: Request,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    your_ip = get_client_ip(request)
+    try:
+        norm = normalize_ip_or_cidr(req.ip)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"IP 或网段格式无效：{e}")
+    if norm == your_ip or (your_ip and ip_guard.is_whitelisted(norm)):
+        raise HTTPException(status_code=400, detail="不能封禁当前正在操作的管理 IP 或白名单内的 IP")
+    # Also prevent CIDR that covers the admin's own IP
+    if "/" in norm and your_ip:
+        import ipaddress
+        try:
+            if ipaddress.ip_address(your_ip) in ipaddress.ip_network(norm, strict=False):
+                raise HTTPException(status_code=400, detail=f"网段 {norm} 包含您当前管理 IP ({your_ip})，为防误封已拦截")
+        except ValueError:
+            pass
+
+    rec = ip_guard.ban_ip(
+        norm,
+        reason=req.reason or "管理员手动封禁",
+        source="manual",
+        rule_name="手动封禁",
+        ban_minutes=req.ban_minutes,
+    )
+    ip_guard.log_event(
+        ip=norm,
+        method="ADMIN",
+        path="/api/security/ip-guard/bans",
+        status_code=200,
+        event_type="manual_ban",
+        username=str(sess.get("mailbox_email") or sess.get("username") or ""),
+        detail=rec.get("reason") or "管理员手动封禁",
+    )
+    return {"ok": True, "ban": rec}
+
+
+@app.delete("/api/security/ip-guard/bans/{target:path}")
+async def api_ip_guard_unban_ip(
+    target: str,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    ok = ip_guard.unban_ip(target)
+    if ok:
+        ip_guard.log_event(
+            ip=target[:64],
+            method="ADMIN",
+            path="/api/security/ip-guard/bans",
+            status_code=200,
+            event_type="unban",
+            username=str(sess.get("mailbox_email") or sess.get("username") or ""),
+            detail="管理员解除封禁",
+        )
+    return {"ok": True, "deleted": ok}
+
+
+@app.post("/api/security/ip-guard/bans/clear")
+async def api_ip_guard_clear_bans(
+    req: IPClearBansReq,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    mode = req.mode if req.mode in ("expired", "auto", "all") else "expired"
+    cnt = ip_guard.clear_bans(mode=mode)
+    return {"ok": True, "cleared": cnt}
+
+
+@app.post("/api/security/ip-guard/whitelist")
+async def api_ip_guard_add_whitelist(
+    req: IPWhitelistReq,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    try:
+        rec = ip_guard.add_whitelist(req.ip, note=req.note)
+        return {"ok": True, "item": rec}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"IP 或网段格式无效：{e}")
+
+
+@app.delete("/api/security/ip-guard/whitelist/{target:path}")
+async def api_ip_guard_del_whitelist(
+    target: str,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    ok = ip_guard.remove_whitelist(target)
+    return {"ok": True, "deleted": ok}
+
+
+@app.get("/api/security/ip-guard/logs")
+async def api_ip_guard_logs(
+    ip: str = "",
+    event_type: str = "",
+    search: str = "",
+    page: int = 1,
+    page_size: int = 50,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    data = ip_guard.query_logs(ip=ip, event_type=event_type, search=search, page=page, page_size=page_size)
+    return {"ok": True, **data}
+
+
+@app.delete("/api/security/ip-guard/logs")
+async def api_ip_guard_clear_logs(sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    cnt = ip_guard.clear_logs()
+    return {"ok": True, "cleared": cnt}
+
+
 @app.get("/api/tls/status")
 async def get_tls_status(sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
     try:
@@ -512,6 +752,7 @@ class LoginReq(BaseModel):
 @app.post("/api/auth/login")
 async def login(req: LoginReq, request: Request, response: Response) -> dict[str, Any]:
     ident = req.username.strip()
+    request.state.audit_user = ident[:64]
     ip = get_client_ip(request)
     ident_key = f"{ip}:{ident.lower()}"
     limiter.check_not_locked("login_ip", ip, limit=20, window_sec=900, detail="登录失败次数过多")

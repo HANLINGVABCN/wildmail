@@ -202,6 +202,39 @@ def init_db() -> None:
             expires_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS ip_access_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ip TEXT NOT NULL,
+            method TEXT NOT NULL,
+            path TEXT NOT NULL,
+            status_code INTEGER NOT NULL,
+            event_type TEXT NOT NULL DEFAULT 'access',
+            username TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '',
+            detail TEXT NOT NULL DEFAULT '',
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ip_logs_created ON ip_access_logs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ip_logs_ip ON ip_access_logs(ip, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ip_logs_event ON ip_access_logs(event_type, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS ip_bans (
+            ip TEXT PRIMARY KEY,
+            reason TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'manual',
+            rule_name TEXT NOT NULL DEFAULT '',
+            hit_count INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS ip_whitelist (
+            ip TEXT PRIMARY KEY,
+            note TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
         """
     )
     # Safe schema migration for existing DBs

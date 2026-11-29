@@ -12,6 +12,7 @@
 | `WILDMAIL_ADMIN_PASS` | 网页管理面板管理员密码（至少 6 位，**首次部署必填**） | 未设置且数据库为空时无法完成管理员初始化 |
 | `WILDMAIL_ADMIN_RESET` | 设为 `1` 或 `true` 时，强制用 `WILDMAIL_ADMIN_USER` / `WILDMAIL_ADMIN_PASS` 覆盖已有管理员账号和密码（重置生效后请删除该行） | 关闭（已有账号时不会覆盖） |
 | `WILDMAIL_DISABLE_2FA` | 设为 `1` 或 `true` 时，启动后强制关闭管理员 2FA 二次验证（验证器丢失救命用，生效后请删除该行） | 关闭 |
+| `WILDMAIL_DISABLE_IP_BAN` | 设为 `1` 或 `true` 时，启动后临时跳过全部 IP 封禁拦截（不慎误封自己 IP 时救命用，登录解封/加白后请删除该行） | 关闭 |
 | `WILDMAIL_ENABLE_DOCS` | 设为 `1` 或 `true` 时开启 FastAPI 交互式接口文档（`/docs`、`/redoc`、`/openapi.json`） | 关闭（默认返回 `404`，减少公网暴露面） |
 | `WILDMAIL_SECRET_KEY` | 数据库敏感信息（Cloudflare 密钥、邮箱密码、2FA 密钥）加密主密钥；想在换机迁移时自行掌控密钥可手动填写任意长随机字符串 | 留空时程序自动随机生成并持久化保存在 `/data/.master.key`（`0600` 权限） |
 | `PUBLIC_IP` | 手动指定服务器公网 IPv4（多 IP 服务器用来指定发信与 DNS 检测所用的 IP） | 留空时自动探测当前服务器公网 IPv4 |
