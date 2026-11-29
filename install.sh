@@ -113,10 +113,20 @@ INSTALL_DIR="$(ask '1) 安装目录' "$DEFAULT_DIR")"
 mkdir -p "$INSTALL_DIR"
 
 # 如果目录已有 docker-compose.yml：
-# - 若只是刚 git clone 下来的默认模板且尚未创建过容器，则直接按向导生成全新随机内部密码；
-# - 若已部署过，则保留原有内部通信密码避免与已有 stalwart 卷不一致。
+# - 若只是刚 git clone 下来的默认模板且尚未创建过容器，则按全新部署处理（生成全新随机内部密码）；
+# - 若已部署过，则不直接覆盖，自动解析原有的镜像方式、监听方式、端口与内部通信密码作为默认值，
+#   用户一路回车即可原样确认且不覆盖原文件；若修改了任一选项，则自动备份旧文件后再更新。
 EXISTING_INTERNAL_PASS=""
 IS_REPO_TEMPLATE="0"
+HAS_EXISTING_COMPOSE="0"
+EXISTING_DEPLOY_MODE=""
+EXISTING_LISTEN_MODE=""
+EXISTING_WEB_PORT=""
+
+DEFAULT_DEPLOY_MODE="1"
+DEFAULT_LISTEN_MODE="1"
+DEFAULT_PORT="8080"
+
 if [ -f "$INSTALL_DIR/docker-compose.yml" ]; then
   HAS_STALWART_CONTAINER="0"
   if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'wildmail-stalwart'; then
@@ -129,24 +139,43 @@ if [ -f "$INSTALL_DIR/docker-compose.yml" ]; then
   if [ "$IS_REPO_TEMPLATE" = "1" ] && [ "$HAS_STALWART_CONTAINER" = "0" ]; then
     info "检测到仓库默认模板 docker-compose.yml，将按本次向导输入生成专属配置与随机内部密码。"
   else
-    warn "检测到 $INSTALL_DIR/docker-compose.yml 已存在（重新生成不会删除邮件数据卷）。"
+    HAS_EXISTING_COMPOSE="1"
     RAW_INTERNAL="$(grep -E 'STALWART_RECOVERY_ADMIN' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null | head -n1 | sed -E "s/.*admin://; s/[[:space:]]+$//" || true)"
     RAW_INTERNAL="${RAW_INTERNAL%\'}"
     RAW_INTERNAL="${RAW_INTERNAL%\"}"
     RAW_INTERNAL="${RAW_INTERNAL//\'\'/\'}"
     RAW_INTERNAL="${RAW_INTERNAL//\$\$/\$}"
     EXISTING_INTERNAL_PASS="$RAW_INTERNAL"
-    ans_ov="$(ask '是否重新配置并覆盖 docker-compose.yml？(y/n)' 'y')"
-    if [[ ! "$ans_ov" =~ ^[Yy]$ ]]; then
-      info "保留现有配置，直接启动/升级服务..."
-      cd "$INSTALL_DIR"
-      if grep -qE '^\s*build:' docker-compose.yml; then
-        docker compose up -d --build
-      else
-        docker compose pull && docker compose up -d
-      fi
-      docker ps --format 'table {{.Names}}\t{{.Status}}'
-      exit 0
+
+    if grep -qE '^[[:space:]]*build:' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null; then
+      EXISTING_DEPLOY_MODE="2"
+    else
+      EXISTING_DEPLOY_MODE="1"
+    fi
+    DEFAULT_DEPLOY_MODE="$EXISTING_DEPLOY_MODE"
+
+    RAW_PORT_LINE="$(grep -E '^[[:space:]]*-[[:space:]]*["'\'']?[^#]*:3000["'\'']?[[:space:]]*(#.*)?$' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null | head -n1 || true)"
+    PORT_SPEC="$(printf "%s" "$RAW_PORT_LINE" | sed -E "s/^[[:space:]]*-[[:space:]]*//; s/[[:space:]]*#.*$//; s/^[\"']//; s/[\"'][[:space:]]*$//")"
+    if [[ "$PORT_SPEC" =~ ^127\.0\.0\.1:([0-9]+):3000$ ]]; then
+      EXISTING_LISTEN_MODE="1"
+      EXISTING_WEB_PORT="${BASH_REMATCH[1]}"
+    elif [[ "$PORT_SPEC" =~ ^(0\.0\.0\.0:)?([0-9]+):3000$ ]]; then
+      EXISTING_LISTEN_MODE="2"
+      EXISTING_WEB_PORT="${BASH_REMATCH[2]}"
+    fi
+    [ -n "$EXISTING_LISTEN_MODE" ] && DEFAULT_LISTEN_MODE="$EXISTING_LISTEN_MODE"
+    [ -n "$EXISTING_WEB_PORT" ] && DEFAULT_PORT="$EXISTING_WEB_PORT"
+
+    info "检测到已有配置 $INSTALL_DIR/docker-compose.yml，已自动读取原配置作为默认值（一路回车即可原样确认且不覆盖原文件，输入新值可修改）："
+    if [ "$DEFAULT_DEPLOY_MODE" = "2" ]; then
+      echo "       - 当前镜像方式：2（拉取源码本地构建）"
+    else
+      echo "       - 当前镜像方式：1（官方预构建镜像）"
+    fi
+    if [ "$DEFAULT_LISTEN_MODE" = "2" ]; then
+      echo "       - 当前监听方式：2（公网监听 0.0.0.0） · 端口：${DEFAULT_PORT}"
+    else
+      echo "       - 当前监听方式：1（仅本机监听 127.0.0.1） · 端口：${DEFAULT_PORT}"
     fi
   fi
 fi
@@ -180,7 +209,7 @@ echo ""
 echo "2) 选择面板镜像方式："
 echo "   1) 使用官方预构建镜像（推荐，最快：${IMAGE_REF}）"
 echo "   2) 拉取源码本地构建（适合二次开发或自定义修改）"
-DEPLOY_MODE="$(ask '请输入选项 (1 或 2)' '1')"
+DEPLOY_MODE="$(ask '请输入选项 (1 或 2)' "$DEFAULT_DEPLOY_MODE")"
 
 if [ "$DEPLOY_MODE" = "2" ]; then
   if ! command -v git >/dev/null 2>&1; then
@@ -278,9 +307,8 @@ echo ""
 echo "4) 选择网页管理面板监听方式："
 echo "   1) 仅本机监听 127.0.0.1（推荐，配合 Nginx / Caddy / 1Panel / 宝塔反代并开启 HTTPS）"
 echo "   2) 公网监听 0.0.0.0（允许公网 IP 直接访问，适合测试或无反代环境）"
-LISTEN_MODE="$(ask '请输入选项 (1 或 2)' '1')"
+LISTEN_MODE="$(ask '请输入选项 (1 或 2)' "$DEFAULT_LISTEN_MODE")"
 
-DEFAULT_PORT="8080"
 while true; do
   WEB_PORT="$(ask '请输入网页访问端口 (1-65535)' "$DEFAULT_PORT")"
   if [[ "$WEB_PORT" =~ ^[0-9]+$ ]] && [ "$WEB_PORT" -ge 1 ] && [ "$WEB_PORT" -le 65535 ]; then
@@ -302,18 +330,43 @@ else
   INTERNAL_PASS="$(gen_rand 28)"
 fi
 
-# 7. 生成 docker-compose.yml
-IMAGE_BLOCK="    image: ${IMAGE_REF}"
-if [ "$DEPLOY_MODE" = "2" ]; then
-  IMAGE_BLOCK="    build: ./app"
+# 7. 判断是否需要写入/更新 docker-compose.yml（已有配置且无变更时绝不覆盖原文件）
+NEED_WRITE_COMPOSE="1"
+if [ "$HAS_EXISTING_COMPOSE" = "1" ] \
+   && [ "$DEPLOY_MODE" = "$EXISTING_DEPLOY_MODE" ] \
+   && [ "$LISTEN_MODE" = "$EXISTING_LISTEN_MODE" ] \
+   && [ "$WEB_PORT" = "$EXISTING_WEB_PORT" ]; then
+  NEED_WRITE_COMPOSE="0"
+  ok "配置与现有 $INSTALL_DIR/docker-compose.yml 完全一致，保留原文件不覆盖。"
+elif [ "$HAS_EXISTING_COMPOSE" = "1" ]; then
+  echo ""
+  info "检测到您修改了配置项："
+  [ "$DEPLOY_MODE" != "$EXISTING_DEPLOY_MODE" ] && echo "  - 镜像方式：${EXISTING_DEPLOY_MODE} -> ${DEPLOY_MODE}"
+  [ "$LISTEN_MODE" != "$EXISTING_LISTEN_MODE" ] && echo "  - 监听方式：${EXISTING_LISTEN_MODE} -> ${LISTEN_MODE}"
+  [ "$WEB_PORT" != "$EXISTING_WEB_PORT" ] && echo "  - 网页端口：${EXISTING_WEB_PORT} -> ${WEB_PORT}"
+  ans_confirm="$(ask '确认按以上新配置更新 docker-compose.yml（旧文件将自动备份）并重启服务？(y/n)' 'y')"
+  if [[ ! "$ans_confirm" =~ ^[Yy]$ ]]; then
+    warn "已取消修改，原 docker-compose.yml 未做任何改动。"
+    exit 0
+  fi
+  BACKUP_COMPOSE="$INSTALL_DIR/docker-compose.yml.bak.$(date +%Y%m%d-%H%M%S)"
+  cp -a "$INSTALL_DIR/docker-compose.yml" "$BACKUP_COMPOSE"
+  chmod 600 "$BACKUP_COMPOSE"
+  ok "已自动备份旧配置至：$BACKUP_COMPOSE"
 fi
 
-ENV_ADMIN_USER="      WILDMAIL_ADMIN_USER: $(yaml_escape "$ADMIN_USER")"
-ENV_ADMIN_PASS="      WILDMAIL_ADMIN_PASS: $(yaml_escape "$ADMIN_PASS")"
-ENV_STALWART_PASS="      STALWART_ADMIN_PASS: $(yaml_escape "$INTERNAL_PASS")"
-ENV_RECOVERY="      STALWART_RECOVERY_ADMIN: $(yaml_escape "admin:${INTERNAL_PASS}")"
+if [ "$NEED_WRITE_COMPOSE" = "1" ]; then
+  IMAGE_BLOCK="    image: ${IMAGE_REF}"
+  if [ "$DEPLOY_MODE" = "2" ]; then
+    IMAGE_BLOCK="    build: ./app"
+  fi
 
-cat > "$INSTALL_DIR/docker-compose.yml" <<EOF
+  ENV_ADMIN_USER="      WILDMAIL_ADMIN_USER: $(yaml_escape "$ADMIN_USER")"
+  ENV_ADMIN_PASS="      WILDMAIL_ADMIN_PASS: $(yaml_escape "$ADMIN_PASS")"
+  ENV_STALWART_PASS="      STALWART_ADMIN_PASS: $(yaml_escape "$INTERNAL_PASS")"
+  ENV_RECOVERY="      STALWART_RECOVERY_ADMIN: $(yaml_escape "admin:${INTERNAL_PASS}")"
+
+  cat > "$INSTALL_DIR/docker-compose.yml" <<EOF
 services:
   stalwart:
     image: stalwartlabs/stalwart:latest
@@ -361,8 +414,9 @@ networks:
     driver: bridge
 EOF
 
-chmod 600 "$INSTALL_DIR/docker-compose.yml"
-ok "已生成配置文件：$INSTALL_DIR/docker-compose.yml（权限 600）"
+  chmod 600 "$INSTALL_DIR/docker-compose.yml"
+  ok "已写入配置文件：$INSTALL_DIR/docker-compose.yml（权限 600）"
+fi
 
 # 8. 拉取/构建并启动
 cd "$INSTALL_DIR"
