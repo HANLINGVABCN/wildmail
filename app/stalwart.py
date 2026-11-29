@@ -821,6 +821,7 @@ class StalwartClient:
                         "maxBodyValueBytes": 512000,
                         "properties": [
                             "id",
+                            "blobId",
                             "threadId",
                             "mailboxIds",
                             "keywords",
@@ -888,13 +889,230 @@ class StalwartClient:
             if move_to_role and not move_to_mailbox_id:
                 _, mbs = await self.get_mailboxes(email_addr, password)
                 target_mb = next((m for m in mbs if (m.get("role") or "").lower() == move_to_role.lower()), None)
-                if target_mb:
+                if not target_mb and move_to_role.lower() == "archive":
+                    created = await self.create_folder(email_addr, password, "Archive", role="archive")
+                    move_to_mailbox_id = created.get("id")
+                elif target_mb:
                     move_to_mailbox_id = target_mb["id"]
             if move_to_mailbox_id:
                 patch["mailboxIds"] = {move_to_mailbox_id: True}
             call = ["Email/set", {"accountId": acct, "update": {message_id: patch}}, "u0"]
         res = await self.jmap_call([call], using=USING_MAIL, username=email_addr, password=password)
         return res["methodResponses"][0][1]
+
+    async def batch_update_messages(
+        self,
+        email_addr: str,
+        password: str,
+        message_ids: list[str],
+        seen: Optional[bool] = None,
+        flagged: Optional[bool] = None,
+        move_to_mailbox_id: Optional[str] = None,
+        move_to_role: Optional[str] = None,
+        destroy: bool = False,
+    ) -> dict[str, Any]:
+        ids = [m for m in message_ids if m]
+        if not ids:
+            return {"ok": True, "count": 0}
+        sess = await self.get_session(email_addr, password)
+        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        if destroy:
+            call = ["Email/set", {"accountId": acct, "destroy": ids}, "bu0"]
+        else:
+            patch: dict[str, Any] = {}
+            if seen is not None:
+                patch["keywords/$seen"] = True if seen else None
+            if flagged is not None:
+                patch["keywords/$flagged"] = True if flagged else None
+            if move_to_role and not move_to_mailbox_id:
+                _, mbs = await self.get_mailboxes(email_addr, password)
+                target_mb = next((m for m in mbs if (m.get("role") or "").lower() == move_to_role.lower()), None)
+                if not target_mb and move_to_role.lower() == "archive":
+                    # Create Archive folder automatically if not present
+                    created = await self.create_folder(email_addr, password, "Archive", role="archive")
+                    move_to_mailbox_id = created.get("id")
+                elif target_mb:
+                    move_to_mailbox_id = target_mb["id"]
+            if move_to_mailbox_id:
+                patch["mailboxIds"] = {move_to_mailbox_id: True}
+            if not patch:
+                return {"ok": True, "count": 0}
+            call = ["Email/set", {"accountId": acct, "update": {mid: dict(patch) for mid in ids}}, "bu0"]
+        res = await self.jmap_call([call], using=USING_MAIL, username=email_addr, password=password)
+        return res["methodResponses"][0][1]
+
+    async def create_folder(
+        self,
+        email_addr: str,
+        password: str,
+        name: str,
+        parent_id: Optional[str] = None,
+        role: Optional[str] = None,
+    ) -> dict[str, Any]:
+        clean = (name or "").strip()
+        if not clean:
+            raise StalwartError("文件夹名称不能为空")
+        sess = await self.get_session(email_addr, password)
+        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        payload: dict[str, Any] = {"name": clean, "parentId": parent_id or None}
+        if role:
+            payload["role"] = role
+        res = await self.jmap_call(
+            [["Mailbox/set", {"accountId": acct, "create": {"f0": payload}}, "cf0"]],
+            using=USING_MAIL,
+            username=email_addr,
+            password=password,
+        )
+        body = res["methodResponses"][0][1]
+        if body.get("notCreated"):
+            raise StalwartError(f"创建文件夹失败: {body['notCreated']}")
+        created = (body.get("created") or {}).get("f0") or {}
+        return {"id": created.get("id", ""), "name": clean, "role": role}
+
+    async def rename_folder(self, email_addr: str, password: str, folder_id: str, new_name: str) -> dict[str, Any]:
+        clean = (new_name or "").strip()
+        if not clean:
+            raise StalwartError("文件夹名称不能为空")
+        acct, mbs = await self.get_mailboxes(email_addr, password)
+        target = next((m for m in mbs if m.get("id") == folder_id), None)
+        if not target:
+            raise StalwartError("文件夹不存在")
+        if target.get("role"):
+            raise StalwartError("系统默认文件夹不支持重命名")
+        res = await self.jmap_call(
+            [["Mailbox/set", {"accountId": acct, "update": {folder_id: {"name": clean}}}, "rf0"]],
+            using=USING_MAIL,
+            username=email_addr,
+            password=password,
+        )
+        body = res["methodResponses"][0][1]
+        if body.get("notUpdated"):
+            raise StalwartError(f"重命名文件夹失败: {body['notUpdated']}")
+        return {"id": folder_id, "name": clean}
+
+    async def delete_folder(self, email_addr: str, password: str, folder_id: str) -> dict[str, Any]:
+        acct, mbs = await self.get_mailboxes(email_addr, password)
+        target = next((m for m in mbs if m.get("id") == folder_id), None)
+        if not target:
+            raise StalwartError("文件夹不存在")
+        if target.get("role"):
+            raise StalwartError("系统默认文件夹不能删除")
+        res = await self.jmap_call(
+            [
+                [
+                    "Mailbox/set",
+                    {"accountId": acct, "destroy": [folder_id], "onDestroyRemoveEmails": False},
+                    "df0",
+                ]
+            ],
+            using=USING_MAIL,
+            username=email_addr,
+            password=password,
+        )
+        body = res["methodResponses"][0][1]
+        if body.get("notDestroyed"):
+            err = body["notDestroyed"].get(folder_id, {})
+            if isinstance(err, dict) and err.get("type") == "mailboxHasEmail":
+                raise StalwartError("该文件夹下仍有邮件，请先移走或清空后再删除")
+            raise StalwartError(f"删除文件夹失败: {body['notDestroyed']}")
+        return {"ok": True, "id": folder_id}
+
+    async def save_draft(
+        self,
+        auth_user: str,
+        auth_password: str,
+        from_addr: str,
+        to_addrs: list[str],
+        subject: str = "",
+        body_text: str = "",
+        body_html: str = "",
+        cc_addrs: Optional[list[str]] = None,
+        bcc_addrs: Optional[list[str]] = None,
+        in_reply_to: str = "",
+        references: str = "",
+        attachments: Optional[list[tuple[str, bytes, str]]] = None,
+        replace_draft_id: str = "",
+    ) -> dict[str, Any]:
+        """Save or update a draft email in the mailbox's native JMAP Drafts folder."""
+        cc_addrs = cc_addrs or []
+        bcc_addrs = bcc_addrs or []
+        _, pure_from = email.utils.parseaddr(from_addr or auth_user)
+        from_domain = pure_from.split("@", 1)[1] if "@" in pure_from else (auth_user.split("@", 1)[1] if "@" in auth_user else "localhost")
+
+        msg = EmailMessage()
+        msg["From"] = (from_addr or auth_user).strip()
+        if to_addrs:
+            msg["To"] = ", ".join(to_addrs)
+        if cc_addrs:
+            msg["Cc"] = ", ".join(cc_addrs)
+        if bcc_addrs:
+            msg["Bcc"] = ", ".join(bcc_addrs)
+        msg["Subject"] = subject or ""
+        msg["Date"] = email.utils.formatdate(localtime=True)
+        msg["Message-ID"] = f"<{uuid.uuid4().hex}@{from_domain}>"
+        if in_reply_to:
+            msg["In-Reply-To"] = in_reply_to
+        if references:
+            msg["References"] = references
+
+        if body_html and body_text:
+            msg.set_content(body_text)
+            msg.add_alternative(body_html, subtype="html")
+        elif body_html:
+            plain_fallback = re.sub(r"<[^>]+>", "", body_html)
+            msg.set_content(plain_fallback)
+            msg.add_alternative(body_html, subtype="html")
+        else:
+            msg.set_content(body_text or "")
+
+        for fname, fbytes, fmime in (attachments or []):
+            ctype = fmime or mimetypes.guess_type(fname)[0] or "application/octet-stream"
+            maintype, subtype = ctype.split("/", 1) if "/" in ctype else ("application", "octet-stream")
+            msg.add_attachment(fbytes, maintype=maintype, subtype=subtype, filename=fname)
+
+        raw_bytes = msg.as_bytes()
+        sess = await self.get_session(auth_user, auth_password)
+        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        _, mbs = await self.get_mailboxes(auth_user, auth_password)
+        drafts_mb = next((m for m in mbs if (m.get("role") or "").lower() == "drafts"), None)
+        if not drafts_mb:
+            created_mb = await self.create_folder(auth_user, auth_password, "Drafts", role="drafts")
+            drafts_mb = {"id": created_mb["id"]}
+
+        upload_url = self._to_internal_url(sess["uploadUrl"].replace("{accountId}", acct))
+        headers = _basic_header(auth_user, auth_password)
+        headers["Content-Type"] = "message/rfc822"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            ur = await client.post(upload_url, headers=headers, content=raw_bytes)
+            if ur.status_code >= 400:
+                raise StalwartError(f"上传草稿失败 ({ur.status_code}): {ur.text[:200]}")
+            blob_id = ur.json()["blobId"]
+
+        calls: list[Any] = [
+            [
+                "Email/import",
+                {
+                    "accountId": acct,
+                    "emails": {
+                        "draft0": {
+                            "blobId": blob_id,
+                            "mailboxIds": {drafts_mb["id"]: True},
+                            "keywords": {"$draft": True, "$seen": True},
+                        }
+                    },
+                },
+                "imp_d0",
+            ]
+        ]
+        if replace_draft_id:
+            calls.append(["Email/set", {"accountId": acct, "destroy": [replace_draft_id]}, "del_d0"])
+
+        res = await self.jmap_call(calls, using=USING_MAIL, username=auth_user, password=auth_password)
+        imp_res = res["methodResponses"][0][1]
+        if imp_res.get("notCreated"):
+            raise StalwartError(f"保存草稿失败: {imp_res['notCreated']}")
+        new_id = ((imp_res.get("created") or {}).get("draft0") or {}).get("id", "")
+        return {"ok": True, "draft_id": new_id, "mailbox_email": auth_user}
 
     async def download_blob(
         self, email_addr: str, password: str, blob_id: str, name: str = "attachment", content_type: str = "application/octet-stream"

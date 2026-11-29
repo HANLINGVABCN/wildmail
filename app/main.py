@@ -332,6 +332,7 @@ async def get_status(wildmail_session: Optional[str] = Cookie(default=None)) -> 
             "mail_hostname": dom_row["mail_hostname"] if dom_row else "",
             "wildcard_send_enabled": bool(dom_row.get("wildcard_send_enabled")) if dom_row else False,
             "wildcard_subdomain_enabled": bool(dom_row.get("wildcard_subdomain_enabled")) if dom_row else False,
+            "signature": (mb.get("signature") or "") if mb else "",
         }
 
     # Ordinary Admin (3): all domains visibility, all domains webmail, invites, privileged/user config; no domain/CF/security config
@@ -355,6 +356,7 @@ async def get_status(wildmail_session: Optional[str] = Cookie(default=None)) -> 
             "domain_count": len(domains),
             "mail_hostname": primary_host,
             "pending_applications": count_pending_applications(),
+            "signature": (mb.get("signature") or "") if mb else "",
         }
 
     # System Admin (4): full privileges identical to panel admin + 2FA
@@ -387,6 +389,7 @@ async def get_status(wildmail_session: Optional[str] = Cookie(default=None)) -> 
         "domain_count": len(domains),
         "mail_hostname": primary_host,
         "pending_applications": count_pending_applications(),
+        "signature": (_get_mailbox(mb_email).get("signature") or "") if (mb_email and _get_mailbox(mb_email)) else str(db.get_setting("panel_admin_signature", "") or ""),
     }
 
 
@@ -1291,6 +1294,7 @@ async def api_mailbox_self(sess: dict = Depends(_require_session)) -> dict[str, 
         "forward_enabled": bool(mb.get("forward_enabled")),
         "forward_to": mb.get("forward_to") or "",
         "forward_keep_copy": bool(mb.get("forward_keep_copy")),
+        "signature": mb.get("signature") or "",
     }
 
 
@@ -1425,8 +1429,8 @@ async def webmail_list(
         dom_scope = own_mb["domain"].lower()
         if catchall_mb:
             shared_catchall_email = catchall_mb["email"].lower()
-        # Sent/Drafts belong strictly to the privileged user's own mailbox
-        if effective_role in ("sent", "drafts"):
+        # Sent/Drafts and custom folder_id belong strictly to the privileged user's own mailbox
+        if effective_role in ("sent", "drafts") or folder_id:
             all_mbs = [own_mb]
             target_mbs = [own_mb]
         else:
@@ -1450,8 +1454,11 @@ async def webmail_list(
             dom_scope = "all"
             target_mbs = list(all_mbs)
 
+    limit = max(1, min(int(limit or 50), 200))
+    position = max(0, int(position or 0))
     target_emails = {m["email"].lower() for m in target_mbs}
     use_folder_id = folder_id if len(target_mbs) == 1 else ""
+    multi_fetch_limit = min(position + limit, 500)
 
     async def _fetch_mb(mb: dict[str, Any]) -> dict[str, Any]:
         pwd = db.decrypt_str(mb["password_enc"])
@@ -1463,7 +1470,7 @@ async def webmail_list(
                     mailbox_id=use_folder_id or None,
                     folder_role=effective_role if not use_folder_id else None,
                     search=search,
-                    limit=limit,
+                    limit=limit if len(target_mbs) == 1 else multi_fetch_limit,
                     position=position if len(target_mbs) == 1 else 0,
                 )
                 return {"mb": mb, "is_target": True, "data": data}
@@ -1493,7 +1500,12 @@ async def webmail_list(
     merged_messages: list[dict[str, Any]] = []
     total_count = 0
     single_active_folder_id = ""
-    resolved_role = effective_role or "inbox"
+    resolved_role = effective_role or ("custom" if use_folder_id else "inbox")
+    primary_custom_owner = (
+        own_mb["email"].lower()
+        if (is_user_only or is_privileged)
+        else (target_mbs[0]["email"].lower() if target_mbs else "")
+    )
 
     for r in results:
         mb = r["mb"]
@@ -1539,14 +1551,22 @@ async def webmail_list(
             frole = (f.get("role") or "").lower()
             if is_shared_ca and frole in ("sent", "drafts"):
                 continue
-            key = frole if frole in canonical_order else (f.get("id") if len(target_mbs) == 1 else "")
-            if not key:
+            is_custom = not frole
+            if is_custom:
+                if is_shared_ca or mb["email"].lower() != primary_custom_owner:
+                    continue
+                key = f"custom:{mb['email'].lower()}:{f.get('id')}"
+            elif frole in canonical_order:
+                key = frole
+            else:
                 continue
             if key not in agg_folders:
                 agg_folders[key] = {
-                    "id": f.get("id") if len(target_mbs) == 1 else key,
+                    "id": f.get("id") if (is_custom or len(target_mbs) == 1) else key,
                     "role": frole or None,
                     "name": f.get("name") or key,
+                    "custom": is_custom,
+                    "mailbox_email": mb["email"] if (is_custom or len(target_mbs) == 1) else "",
                     "unreadEmails": 0,
                     "totalEmails": 0,
                 }
@@ -1566,22 +1586,26 @@ async def webmail_list(
 
     merged_messages.sort(key=lambda m: m.get("receivedAt") or "", reverse=True)
     if len(target_mbs) > 1:
-        merged_messages = merged_messages[:limit]
+        merged_messages = merged_messages[position : position + limit]
 
     folders_out = list(agg_folders.values())
     folders_out.sort(
-        key=lambda f: canonical_order.index(f["role"]) if f.get("role") in canonical_order else 99
+        key=lambda f: (0, canonical_order.index(f["role"])) if f.get("role") in canonical_order else (1, (f.get("name") or "").lower())
     )
 
     return {
         "activeDomain": dom_scope or "all",
         "mailbox_email": target_mbs[0]["email"] if len(target_mbs) == 1 else "",
+        "folder_owner_mailbox": primary_custom_owner,
         "mailbox_mode": not is_admin_scope,
         "role": role,
         "activeFolderRole": resolved_role,
         "activeMailboxId": single_active_folder_id or resolved_role,
         "mailboxes": folders_out,
         "total": total_count,
+        "position": position,
+        "limit": limit,
+        "has_more": (position + len(merged_messages)) < total_count,
         "messages": merged_messages,
         "domain_stats": domain_stats,
         "all_unread": all_unread,
@@ -1620,6 +1644,185 @@ async def webmail_detail(
         raise
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/webmail/messages/{msg_id}/raw")
+async def webmail_raw_message(
+    msg_id: str,
+    mailbox_email: str = "",
+    download: int = 0,
+    sess: dict = Depends(_require_session),
+) -> Any:
+    mb, is_shared_ca = _resolve_scoped_mailbox(sess, mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        detail = await stalwart.get_message_detail(mb["email"], pwd, msg_id, mark_seen=False)
+        if is_shared_ca:
+            await _ensure_privileged_catchall_msg_allowed(mb, pwd, msg_id, msg=detail)
+        blob_id = detail.get("blobId")
+        if not blob_id:
+            raise HTTPException(status_code=404, detail="未找到原始邮件报文")
+        raw_bytes, _ = await stalwart.download_blob(
+            mb["email"], pwd, str(blob_id), name="message.eml", content_type="message/rfc822"
+        )
+        if download:
+            subj = (detail.get("subject") or msg_id).strip()[:80]
+            fname = f"{subj}.eml"
+            return Response(
+                content=raw_bytes,
+                media_type="message/rfc822",
+                headers={
+                    "Content-Disposition": build_content_disposition(fname),
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        max_preview = 512 * 1024
+        truncated = len(raw_bytes) > max_preview
+        text = raw_bytes[:max_preview].decode("utf-8", errors="replace")
+        return {"ok": True, "size": len(raw_bytes), "truncated": truncated, "raw": text}
+    except HTTPException:
+        raise
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class BatchItem(BaseModel):
+    id: str
+    mailbox_email: str = ""
+
+
+class BatchActionReq(BaseModel):
+    items: list[BatchItem]
+    seen: Optional[bool] = None
+    flagged: Optional[bool] = None
+    move_to_mailbox_id: Optional[str] = None
+    move_to_role: Optional[str] = None
+    destroy: bool = False
+
+
+@app.post("/api/webmail/batch-action")
+async def webmail_batch_action(req: BatchActionReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    if not req.items:
+        return {"ok": True, "count": 0}
+    if len(req.items) > 200:
+        raise HTTPException(status_code=400, detail="单次批量操作最多支持 200 封邮件")
+    grouped: dict[str, tuple[dict[str, Any], bool, list[str]]] = {}
+    for item in req.items:
+        mid = (item.id or "").strip()
+        if not mid:
+            continue
+        mb, is_shared_ca = _resolve_scoped_mailbox(sess, item.mailbox_email)
+        key = mb["email"].lower()
+        if key not in grouped:
+            grouped[key] = (mb, is_shared_ca, [])
+        grouped[key][2].append(mid)
+
+    total_done = 0
+    try:
+        for _, (mb, is_shared_ca, mids) in grouped.items():
+            pwd = db.decrypt_str(mb["password_enc"])
+            if is_shared_ca:
+                for mid in mids:
+                    await _ensure_privileged_catchall_msg_allowed(mb, pwd, mid)
+            await stalwart.batch_update_messages(
+                mb["email"],
+                pwd,
+                mids,
+                seen=req.seen,
+                flagged=req.flagged,
+                move_to_mailbox_id=req.move_to_mailbox_id,
+                move_to_role=req.move_to_role,
+                destroy=req.destroy,
+            )
+            total_done += len(mids)
+        return {"ok": True, "count": total_done}
+    except HTTPException:
+        raise
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class FolderReq(BaseModel):
+    name: str
+    mailbox_email: str = ""
+
+
+def _resolve_folder_owner_mailbox(sess: dict, mailbox_email: str = "") -> dict[str, Any]:
+    role = sess.get("role", "user")
+    if role in ("user", "privileged"):
+        own = _get_mailbox((sess.get("mailbox_email") or "").strip().lower())
+        if not own:
+            raise HTTPException(status_code=401, detail="邮箱账号不存在，请重新登录")
+        return own
+    return _resolve_active_mailbox(mailbox_email)
+
+
+@app.post("/api/webmail/folders")
+async def webmail_create_folder(req: FolderReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    name = (req.name or "").strip()
+    if not name or len(name) > 64:
+        raise HTTPException(status_code=400, detail="文件夹名称长度需在 1～64 个字符之间")
+    mb = _resolve_folder_owner_mailbox(sess, req.mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        res = await stalwart.create_folder(mb["email"], pwd, name)
+        return {"ok": True, "folder": {**res, "custom": True, "mailbox_email": mb["email"]}}
+    except StalwartError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/api/webmail/folders/{folder_id}")
+async def webmail_rename_folder(folder_id: str, req: FolderReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    name = (req.name or "").strip()
+    if not name or len(name) > 64:
+        raise HTTPException(status_code=400, detail="文件夹名称长度需在 1～64 个字符之间")
+    mb = _resolve_folder_owner_mailbox(sess, req.mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        res = await stalwart.rename_folder(mb["email"], pwd, folder_id, name)
+        return {"ok": True, "folder": res}
+    except StalwartError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/webmail/folders/{folder_id}")
+async def webmail_delete_folder(
+    folder_id: str, mailbox_email: str = "", sess: dict = Depends(_require_session)
+) -> dict[str, Any]:
+    mb = _resolve_folder_owner_mailbox(sess, mailbox_email)
+    pwd = db.decrypt_str(mb["password_enc"])
+    try:
+        res = await stalwart.delete_folder(mb["email"], pwd, folder_id)
+        return {"ok": True, "result": res}
+    except StalwartError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class SignatureReq(BaseModel):
+    signature: str = ""
+
+
+@app.get("/api/webmail/signature")
+async def webmail_get_signature(sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    mb_email = (sess.get("mailbox_email") or "").strip().lower()
+    if mb_email:
+        mb = _get_mailbox(mb_email)
+        return {"signature": (mb.get("signature") or "") if mb else ""}
+    return {"signature": str(db.get_setting("panel_admin_signature", "") or "")}
+
+
+@app.put("/api/webmail/signature")
+async def webmail_set_signature(req: SignatureReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    sig = (req.signature or "").replace("\r\n", "\n")[:4000]
+    mb_email = (sess.get("mailbox_email") or "").strip().lower()
+    if mb_email:
+        conn = db.get_conn()
+        conn.execute("UPDATE mailboxes SET signature = ? WHERE LOWER(email) = ?", (sig, mb_email))
+        conn.commit()
+        conn.close()
+    else:
+        db.set_setting("panel_admin_signature", sig)
+    return {"ok": True, "signature": sig}
 
 
 class MsgActionReq(BaseModel):
@@ -1772,6 +1975,129 @@ async def webmail_recent_senders(sess: dict = Depends(_require_session)) -> dict
     return {"senders": [r["address"] for r in rows[:30]]}
 
 
+async def _collect_kept_draft_attachments(
+    sess: dict, draft_id: str, draft_mailbox_email: str, keep_blob_ids_csv: str
+) -> list[tuple[str, bytes, str]]:
+    want = {b.strip() for b in (keep_blob_ids_csv or "").split(",") if b.strip()}
+    if not draft_id.strip() or not want:
+        return []
+    mb, is_shared_ca = _resolve_scoped_mailbox(sess, draft_mailbox_email)
+    if is_shared_ca:
+        raise HTTPException(status_code=403, detail="无权访问兜底主邮箱的草稿附件")
+    pwd = db.decrypt_str(mb["password_enc"])
+    detail = await stalwart.get_message_detail(mb["email"], pwd, draft_id.strip(), mark_seen=False)
+    out: list[tuple[str, bytes, str]] = []
+    for att in (detail.get("attachments") or []):
+        if not isinstance(att, dict):
+            continue
+        bid = str(att.get("blobId") or "")
+        if bid and bid in want:
+            fname = att.get("name") or "attachment"
+            ftype = att.get("type") or "application/octet-stream"
+            raw, ctype = await stalwart.download_blob(mb["email"], pwd, bid, name=fname, content_type=ftype)
+            out.append((fname, raw, ctype or ftype))
+    return out
+
+
+def _resolve_compose_sender(
+    sess: dict, from_addr: str, mailbox_email: str = "", allow_empty_from: bool = False
+) -> tuple[dict[str, Any], str, str]:
+    role = sess.get("role", "user")
+    _, pure_from = email.utils.parseaddr(from_addr or "")
+    pure_lower = (pure_from or "").strip().lower()
+    if role == "user":
+        mb, _ = _resolve_scoped_mailbox(sess)
+        if pure_lower and pure_lower != mb["email"].lower():
+            raise HTTPException(status_code=403, detail=f"普通用户仅允许使用自己的地址 {mb['email']} 发信")
+        return mb, mb["email"], mb["email"].lower()
+    if role == "privileged":
+        mb, _ = _resolve_scoped_mailbox(sess)
+        if not pure_lower:
+            if allow_empty_from:
+                return mb, mb["email"], mb["email"].lower()
+            raise HTTPException(status_code=400, detail="发件人地址格式无效")
+        if "@" not in pure_lower:
+            raise HTTPException(status_code=400, detail="发件人地址格式无效")
+        sender_dom = pure_lower.split("@", 1)[1]
+        own_dom = mb["domain"].lower()
+        if not (sender_dom == own_dom or sender_dom.endswith("." + own_dom)):
+            raise HTTPException(status_code=403, detail=f"特权用户仅允许使用所在域名 {own_dom} 或其任意子域名的地址发信")
+        exact = _get_mailbox(pure_lower)
+        if exact and exact["email"].lower() != mb["email"].lower():
+            raise HTTPException(status_code=403, detail="不能冒用其他已存在独立邮箱的地址发信")
+        return mb, from_addr.strip(), pure_lower
+    if not pure_lower and allow_empty_from:
+        mb = _resolve_active_mailbox(mailbox_email)
+        return mb, mb["email"], mb["email"].lower()
+    mb = _find_auth_mailbox_for_from(from_addr, preferred_mailbox=mailbox_email)
+    return mb, from_addr.strip(), pure_lower
+
+
+@app.post("/api/webmail/drafts")
+async def webmail_save_draft(
+    from_addr: str = Form(""),
+    to: str = Form(""),
+    subject: str = Form(""),
+    body_text: str = Form(""),
+    body_html: str = Form(""),
+    cc: str = Form(""),
+    bcc: str = Form(""),
+    in_reply_to: str = Form(""),
+    references: str = Form(""),
+    mailbox_email: str = Form(""),
+    draft_id: str = Form(""),
+    draft_mailbox_email: str = Form(""),
+    keep_blob_ids: str = Form(""),
+    files: list[UploadFile] = File(default=[]),
+    sess: dict = Depends(_require_session),
+) -> dict[str, Any]:
+    mb, effective_from, _ = _resolve_compose_sender(sess, from_addr, mailbox_email=draft_mailbox_email or mailbox_email, allow_empty_from=True)
+    pwd = db.decrypt_str(mb["password_enc"])
+    to_list = [x.strip() for x in re.split(r"[,;\n]+", to or "") if x.strip()]
+    cc_list = [x.strip() for x in re.split(r"[,;\n]+", cc or "") if x.strip()]
+    bcc_list = [x.strip() for x in re.split(r"[,;\n]+", bcc or "") if x.strip()]
+
+    atts = await _collect_kept_draft_attachments(sess, draft_id, draft_mailbox_email or mb["email"], keep_blob_ids)
+    for f in files or []:
+        if f.filename:
+            data = await f.read()
+            atts.append((f.filename, data, f.content_type or "application/octet-stream"))
+
+    replace_id = ""
+    if draft_id.strip():
+        old_mb, old_shared = _resolve_scoped_mailbox(sess, draft_mailbox_email or mb["email"])
+        if not old_shared and old_mb["email"].lower() == mb["email"].lower():
+            replace_id = draft_id.strip()
+
+    try:
+        res = await stalwart.save_draft(
+            auth_user=mb["email"],
+            auth_password=pwd,
+            from_addr=effective_from,
+            to_addrs=to_list,
+            subject=subject,
+            body_text=body_text,
+            body_html=body_html,
+            cc_addrs=cc_list,
+            bcc_addrs=bcc_list,
+            in_reply_to=in_reply_to.strip(),
+            references=references.strip(),
+            attachments=atts,
+            replace_draft_id=replace_id,
+        )
+        # If the draft moved across mailboxes (admin changed From domain), delete old draft in old mailbox
+        if draft_id.strip() and not replace_id:
+            try:
+                old_mb, old_shared = _resolve_scoped_mailbox(sess, draft_mailbox_email)
+                if not old_shared:
+                    await stalwart.update_message(old_mb["email"], db.decrypt_str(old_mb["password_enc"]), draft_id.strip(), destroy=True)
+            except Exception:
+                pass
+        return res
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/webmail/send")
 async def webmail_send(
     from_addr: str = Form(...),
@@ -1784,39 +2110,21 @@ async def webmail_send(
     in_reply_to: str = Form(""),
     references: str = Form(""),
     mailbox_email: str = Form(""),
+    draft_id: str = Form(""),
+    draft_mailbox_email: str = Form(""),
+    keep_blob_ids: str = Form(""),
     files: list[UploadFile] = File(default=[]),
     sess: dict = Depends(_require_session),
 ) -> dict[str, Any]:
     role = sess.get("role", "user")
-    _, pure_from = email.utils.parseaddr(from_addr)
-    pure_lower = (pure_from or "").strip().lower()
-    if role == "user":
-        mb, _ = _resolve_scoped_mailbox(sess)
-        if pure_lower != mb["email"].lower():
-            raise HTTPException(status_code=403, detail=f"普通用户仅允许使用自己的地址 {mb['email']} 发信")
-        effective_from = mb["email"]
-    elif role == "privileged":
-        mb, _ = _resolve_scoped_mailbox(sess)
-        if not pure_lower or "@" not in pure_lower:
-            raise HTTPException(status_code=400, detail="发件人地址格式无效")
-        sender_dom = pure_lower.split("@", 1)[1]
-        own_dom = mb["domain"].lower()
-        if not (sender_dom == own_dom or sender_dom.endswith("." + own_dom)):
-            raise HTTPException(status_code=403, detail=f"特权用户仅允许使用所在域名 {own_dom} 或其任意子域名的地址发信")
-        exact = _get_mailbox(pure_lower)
-        if exact and exact["email"].lower() != mb["email"].lower():
-            raise HTTPException(status_code=403, detail="不能冒用其他已存在独立邮箱的地址发信")
-        effective_from = from_addr.strip()
-    else:
-        mb = _find_auth_mailbox_for_from(from_addr, preferred_mailbox=mailbox_email)
-        effective_from = from_addr.strip()
+    mb, effective_from, pure_from = _resolve_compose_sender(sess, from_addr, mailbox_email=mailbox_email, allow_empty_from=False)
 
     pwd = db.decrypt_str(mb["password_enc"])
     to_list = [x.strip() for x in re.split(r"[,;\n]+", to) if x.strip()]
     cc_list = [x.strip() for x in re.split(r"[,;\n]+", cc) if x.strip()]
     bcc_list = [x.strip() for x in re.split(r"[,;\n]+", bcc) if x.strip()]
 
-    atts: list[tuple[str, bytes, str]] = []
+    atts = await _collect_kept_draft_attachments(sess, draft_id, draft_mailbox_email or mb["email"], keep_blob_ids)
     for f in files or []:
         if f.filename:
             data = await f.read()
@@ -1839,6 +2147,15 @@ async def webmail_send(
         )
         if role != "user":
             db.record_recent_sender(pure_from)
+        # Auto-delete draft after successful send
+        if draft_id.strip():
+            try:
+                d_mb, d_shared = _resolve_scoped_mailbox(sess, draft_mailbox_email or mb["email"])
+                if not d_shared:
+                    await stalwart.update_message(d_mb["email"], db.decrypt_str(d_mb["password_enc"]), draft_id.strip(), destroy=True)
+                    res["deleted_draft_id"] = draft_id.strip()
+            except Exception:
+                pass
         return res
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))

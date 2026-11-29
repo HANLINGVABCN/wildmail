@@ -600,6 +600,51 @@
   .muted { color: var(--muted); font-size: 12.5px; }
   .qr-box { text-align: center; padding: 14px; background: #f8fafc; border-radius: 10px; margin: 12px 0; }
   .qr-box img { width: 180px; height: 180px; border-radius: 8px; }
+
+  /* Webmail enhanced controls: bulk bar, checkboxes, attachments, pager, custom folders, raw EML */
+  .wm-bulk-bar {
+    padding: 8px 12px; background: var(--primary-soft); border-bottom: 1px solid #bfdbfe;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; flex-shrink: 0;
+  }
+  .wm-row-chk {
+    width: 15px !important; height: 15px; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; margin-top: 2px;
+  }
+  .wm-row.selected { background: #eff6ff; }
+  .wm-pager {
+    padding: 8px 12px; border-top: 1px solid var(--border); background: #f8fafc;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); flex-shrink: 0;
+  }
+  .wm-folder-sep {
+    margin: 10px 6px 4px; padding-top: 8px; border-top: 1px dashed var(--border);
+    display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-weight: 600;
+  }
+  .wm-folder-row { display: flex; align-items: center; gap: 2px; }
+  .wm-folder-row .wm-folder { flex: 1; min-width: 0; }
+  .wm-folder-ops { display: inline-flex; gap: 2px; flex-shrink: 0; opacity: .55; }
+  .wm-folder-row:hover .wm-folder-ops { opacity: 1; }
+  .wm-folder-op-btn {
+    border: none; background: transparent; padding: 3px 5px; font-size: 12px; cursor: pointer; border-radius: 6px; color: var(--muted);
+  }
+  .wm-folder-op-btn:hover { background: #e2e8f0; color: var(--text); }
+  .wm-att-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .wm-att-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px;
+    background: #f1f5f9; border: 1px solid #e2e8f0; font-size: 12px; color: var(--text);
+  }
+  .wm-att-chip.kept { background: #eff6ff; border-color: #bfdbfe; }
+  .wm-att-rm {
+    border: none; background: transparent; color: #64748b; cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1;
+  }
+  .wm-att-rm:hover { color: var(--danger); }
+  .raw-eml-pre {
+    background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 10px;
+    font-size: 12px; line-height: 1.55; max-height: 62vh; overflow: auto;
+    white-space: pre-wrap; word-break: break-all; margin: 0;
+  }
+  .wm-move-sel {
+    width: auto !important; padding: 4px 8px !important; font-size: 12px !important;
+    border-radius: 7px !important; min-height: 28px;
+  }
 </style>
 </head>
 <body>
@@ -792,7 +837,7 @@
           </div>
         </div>
         <div class="row-inline wm-top-row2">
-          <input id="wm-search" placeholder="搜索发件人、主题、收件地址..." style="width:260px;" onkeydown="if(event.key==='Enter')loadWebmail()" />
+          <input id="wm-search" placeholder="搜索发件人、主题、收件地址..." style="width:260px;" onkeydown="if(event.key==='Enter'){S.pagePos=0;loadWebmail();}" />
           <button onclick="loadWebmail()">🔄 刷新</button>
         </div>
       </div>
@@ -822,7 +867,8 @@
         </div>
         <div class="wm-pane wm-list-pane">
           <div style="padding:10px 13px;border-bottom:1px solid var(--border);font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;gap:6px;flex-shrink:0;">
-            <div class="row-inline" style="gap:6px;min-width:0;">
+            <div class="row-inline" style="gap:7px;min-width:0;">
+              <input type="checkbox" id="wm-chk-all" class="wm-row-chk" title="全选当前页" onchange="toggleSelectAllMsgs(this.checked)" />
               <span id="wm-list-title" style="font-weight:700;color:var(--text);">收件箱</span>
               <span id="wm-scope-badge" class="badge badge-gray">全部域名</span>
             </div>
@@ -831,7 +877,26 @@
               <button id="btn-empty-folder" class="btn-danger btn-sm hidden" onclick="emptyCurrentFolder()">🧹 清空</button>
             </div>
           </div>
+          <div id="wm-bulk-bar" class="wm-bulk-bar hidden">
+            <span id="wm-bulk-cnt" style="font-size:12px;font-weight:700;color:var(--primary);">已选 0 封</span>
+            <div class="row-inline" style="gap:4px;">
+              <button class="btn-sm" onclick="doBatchAction({seen:true})">已读</button>
+              <button class="btn-sm" onclick="doBatchAction({seen:false})">未读</button>
+              <button class="btn-sm" onclick="doBatchAction({flagged:true})">★</button>
+              <select id="wm-bulk-move" class="wm-move-sel" onchange="if(this.value){doBatchMove(this.value);this.value='';}">
+                <option value="">移动到...</option>
+              </select>
+              <button id="btn-bulk-trash" class="btn-sm" onclick="doBatchAction({move_to_role:'trash'})">🗑️ 回收站</button>
+              <button class="btn-danger btn-sm" onclick="doBatchAction({destroy:true})">彻底删除</button>
+              <button class="btn-ghost btn-sm" onclick="clearSelectedMsgs()">取消</button>
+            </div>
+          </div>
           <div class="wm-list" id="wm-list"></div>
+          <div id="wm-pager" class="wm-pager hidden">
+            <button class="btn-sm" id="btn-page-prev" onclick="changeMailPage(-1)">← 上一页</button>
+            <span id="wm-page-info">第 1 页</span>
+            <button class="btn-sm" id="btn-page-next" onclick="changeMailPage(1)">下一页 →</button>
+          </div>
         </div>
         <div class="wm-pane wm-detail-pane" id="wm-detail-pane">
           <div style="padding:64px 24px;text-align:center;color:var(--muted);">
@@ -1126,6 +1191,12 @@
           <div id="self-client-box" class="table-wrap muted">加载中...</div>
         </div>
       </div>
+      <div class="card" style="margin-top:16px;">
+        <h3>✍️ 个人发件签名</h3>
+        <div class="muted" style="margin-bottom:10px;">写新邮件、回复或转发时将自动附在正文末尾（留空则不附加）。</div>
+        <label class="field"><textarea id="self-sig-input" rows="4" placeholder="例如：&#10;Best regards,&#10;Han Ling"></textarea></label>
+        <button class="btn-primary btn-sm" onclick="saveSignatureFromAccount()">💾 保存签名</button>
+      </div>
     </section>
   </main>
 </div>
@@ -1250,8 +1321,14 @@
 <div id="compose-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('compose-modal')">
   <div class="modal">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-      <h3 style="margin:0;">✉️ 发送邮件</h3>
-      <button class="btn-sm" onclick="closeModal('compose-modal')">✕</button>
+      <div class="row-inline" style="gap:8px;">
+        <h3 style="margin:0;" id="cp-modal-title">✉️ 发送邮件</h3>
+        <span id="cp-draft-badge" class="badge badge-warn hidden">草稿</span>
+      </div>
+      <div class="row-inline" style="gap:6px;">
+        <button class="btn-sm" type="button" onclick="openSigModal()" title="设置默认发件签名">✍️ 签名</button>
+        <button class="btn-sm" onclick="closeModal('compose-modal')">✕</button>
+      </div>
     </div>
     <div id="cp-from-admin-wrap" style="margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
@@ -1281,8 +1358,18 @@
     </div>
     <div class="grid-2">
       <label class="field"><span>收件人 To（多个用逗号隔开）</span><input id="cp-to" placeholder="friend@gmail.com" /></label>
-      <label class="field"><span>抄送 Cc（可选）</span><input id="cp-cc" placeholder="可选" /></label>
+      <label class="field">
+        <span style="display:flex;justify-content:space-between;align-items:center;">
+          <span>抄送 Cc（可选）</span>
+          <a href="javascript:void(0)" id="cp-bcc-toggle" onclick="toggleBccField()" style="font-size:12px;color:var(--primary);text-decoration:none;">+ 密送 Bcc</a>
+        </span>
+        <input id="cp-cc" placeholder="可选，多个用逗号隔开" />
+      </label>
     </div>
+    <label id="cp-bcc-wrap" class="field hidden">
+      <span>密送 Bcc（收件人互相不可见，多个用逗号隔开）</span>
+      <input id="cp-bcc" placeholder="secret@example.com" />
+    </label>
     <label class="field"><span>主题 Subject</span><input id="cp-subj" placeholder="邮件主题" /></label>
     <label class="field">
       <span style="display:flex;justify-content:space-between;align-items:center;">
@@ -1291,11 +1378,56 @@
       </span>
       <textarea id="cp-body" rows="8" placeholder="输入邮件正文..." onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter')doSendMail()"></textarea>
     </label>
-    <label class="field"><span>附件（可多选）</span><input id="cp-files" type="file" multiple /></label>
+    <div class="field">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <span>附件（支持分批添加、单个移除）</span>
+        <button type="button" class="btn-sm" onclick="document.getElementById('cp-files').click()">📎 添加附件</button>
+      </div>
+      <input id="cp-files" type="file" multiple class="hidden" onchange="onComposeFilesPicked(this)" />
+      <div id="cp-att-list" class="wm-att-list"></div>
+    </div>
     <input type="hidden" id="cp-reply-to" /><input type="hidden" id="cp-refs" />
+    <input type="hidden" id="cp-draft-id" /><input type="hidden" id="cp-draft-mb" />
+    <div class="row-inline" style="justify-content:space-between;">
+      <button type="button" class="btn-sm" id="btn-save-draft" onclick="doSaveDraft()">💾 存草稿</button>
+      <div class="row-inline">
+        <button onclick="closeModal('compose-modal')">取消</button>
+        <button class="btn-primary" id="btn-send-mail" onclick="doSendMail()">🚀 立即发送</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: RAW EML SOURCE -->
+<div id="raw-eml-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('raw-eml-modal')">
+  <div class="modal" style="max-width:820px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
+      <h3 style="margin:0;">🧾 原始邮件报文（EML / Headers）</h3>
+      <div class="row-inline" style="gap:6px;">
+        <button class="btn-sm" onclick="copyText(document.getElementById('raw-eml-pre').textContent)">📋 复制原文</button>
+        <a id="raw-eml-dl-link" class="btn-link btn-sm btn-primary" href="#" target="_blank" rel="noopener noreferrer">⬇️ 下载 .eml</a>
+        <button class="btn-sm" onclick="closeModal('raw-eml-modal')">✕</button>
+      </div>
+    </div>
+    <div id="raw-eml-meta" class="muted" style="margin-bottom:8px;"></div>
+    <pre id="raw-eml-pre" class="raw-eml-pre">加载中...</pre>
+  </div>
+</div>
+
+<!-- MODAL: PERSONAL SIGNATURE -->
+<div id="sig-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('sig-modal')">
+  <div class="modal modal-sm">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+      <h3 style="margin:0;">✍️ 个人发件签名</h3>
+      <button class="btn-sm" onclick="closeModal('sig-modal')">✕</button>
+    </div>
+    <div class="muted" style="margin-bottom:10px;">保存后，新写邮件、回复或转发时将自动附在正文底部（编辑已存草稿时不会重复追加）。</div>
+    <label class="field">
+      <textarea id="sig-modal-txt" rows="5" placeholder="例如：&#10;Best regards,&#10;Han Ling"></textarea>
+    </label>
     <div class="row-inline" style="justify-content:flex-end;">
-      <button onclick="closeModal('compose-modal')">取消</button>
-      <button class="btn-primary" id="btn-send-mail" onclick="doSendMail()">🚀 立即发送</button>
+      <button onclick="closeModal('sig-modal')">取消</button>
+      <button class="btn-primary" id="btn-save-sig-modal" onclick="saveSignatureFromModal()">💾 保存签名</button>
     </div>
   </div>
 </div>
@@ -1303,8 +1435,12 @@
 <script>
 const S = {
   status: null, domains: [], mailboxes: [], certs: [],
-  activeDomain: 'all', activeMailboxFilter: '', activeFolderRole: 'inbox',
+  activeDomain: 'all', activeMailboxFilter: '', activeFolderRole: 'inbox', activeFolderId: '',
+  folderOwnerMailbox: '',
   folders: [], messages: [], mailFilter: 'all', domainStats: {}, allUnread: 0,
+  pagePos: 0, pageLimit: 50, totalMsgs: 0, hasMore: false,
+  selectedMsgs: new Map(),
+  composeFiles: [], composeKeptAtts: [],
   activeMsg: null, activeTab: 'webmail', recentSenders: [],
   selectedDomain: '', selectedDomainSubtab: 'rules', currentDnsRecords: [],
   pollTimer: null, showRawText: false,
@@ -1655,6 +1791,7 @@ async function applyRouteFromHash() {
 
   if (top === 'webmail') {
     activateTabChrome('webmail');
+    let prevRole = S.activeFolderRole, prevFid = S.activeFolderId, prevDom = S.activeDomain;
     if (admin && parts[1]) {
       const dom = parts[1];
       if (dom === 'all' || S.domains.some(d => d.domain === dom)) {
@@ -1665,9 +1802,24 @@ async function applyRouteFromHash() {
         }
       }
     }
-    if (parts[2]) S.activeFolderRole = parts[2];
-    else if (!admin && parts[1] && ['inbox','sent','drafts','junk','trash','archive'].includes(parts[1])) {
+    if (parts[2] === 'folder' && parts[3]) {
+      S.activeFolderRole = 'custom';
+      S.activeFolderId = parts[3];
+    } else if (parts[2]) {
+      S.activeFolderRole = parts[2];
+      S.activeFolderId = '';
+    } else if (!admin && parts[1] === 'folder' && parts[2]) {
+      S.activeFolderRole = 'custom';
+      S.activeFolderId = parts[2];
+    } else if (!admin && parts[1] && ['inbox','sent','drafts','junk','trash','archive'].includes(parts[1])) {
       S.activeFolderRole = parts[1];
+      S.activeFolderId = '';
+    } else {
+      S.activeFolderId = '';
+    }
+    if (prevRole !== S.activeFolderRole || prevFid !== S.activeFolderId || prevDom !== S.activeDomain) {
+      S.pagePos = 0;
+      S.selectedMsgs.clear();
     }
     await loadWebmail(S.activeFolderRole || 'inbox');
     return;
@@ -1740,7 +1892,7 @@ function renderDomainStrip() {
   if (!isAdminUser() || !S.domains.length) { bar.classList.add('hidden'); return; }
   bar.classList.remove('hidden');
 
-  const curRole = encodeURIComponent(S.activeFolderRole || 'inbox');
+  const curRole = encodeURIComponent((S.activeFolderRole && S.activeFolderRole !== 'custom') ? S.activeFolderRole : 'inbox');
   const allUnread = S.allUnread || 0;
   let html = `<a class="dom-pill ${S.activeDomain==='all'?'active':''}" href="#/webmail/all/${curRole}">
     <span>🌐 全部域名</span>
@@ -1773,7 +1925,43 @@ function renderDomainStrip() {
 
 function selectMailboxFilter(mbEmail) {
   S.activeMailboxFilter = mbEmail || '';
-  loadWebmail(S.activeFolderRole || 'inbox');
+  S.activeFolderId = '';
+  S.pagePos = 0;
+  S.selectedMsgs.clear();
+  loadWebmail(S.activeFolderRole === 'custom' ? 'inbox' : (S.activeFolderRole || 'inbox'));
+}
+
+function buildMoveOptionsHtml() {
+  const sysOpts = [
+    ['role:inbox', '📥 收件箱'],
+    ['role:archive', '📦 归档'],
+    ['role:junk', '🚫 垃圾邮件'],
+    ['role:trash', '🗑️ 回收站'],
+  ];
+  const customFolders = (S.folders || []).filter(f => f.custom);
+  let html = '<option value="">📁 移动到...</option>';
+  html += sysOpts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+  if (customFolders.length) {
+    html += '<optgroup label="自定义文件夹">' +
+      customFolders.map(f => `<option value="id:${esc(f.id)}">📁 ${esc(f.name)}</option>`).join('') +
+      '</optgroup>';
+  }
+  return html;
+}
+
+function parseMoveTarget(val) {
+  if (!val) return null;
+  if (val.startsWith('role:')) return { move_to_role: val.slice(5) };
+  if (val.startsWith('id:')) return { move_to_mailbox_id: val.slice(3) };
+  return null;
+}
+
+function changeMailPage(delta) {
+  const next = Math.max(0, (S.pagePos || 0) + delta * (S.pageLimit || 50));
+  if (next === S.pagePos) return;
+  S.pagePos = next;
+  S.selectedMsgs.clear();
+  loadWebmail();
 }
 
 async function loadWebmail(roleOverride, silent=false) {
@@ -1785,23 +1973,37 @@ async function loadWebmail(roleOverride, silent=false) {
   }
   document.getElementById('wm-empty-guide').classList.add('hidden');
   document.getElementById('wm-container').classList.remove('hidden');
-  if (roleOverride !== undefined && roleOverride !== '') S.activeFolderRole = roleOverride;
+  if (roleOverride !== undefined && roleOverride !== '') {
+    if (roleOverride !== 'custom') S.activeFolderId = '';
+    S.activeFolderRole = roleOverride;
+  }
   const search = document.getElementById('wm-search').value.trim();
 
   const params = new URLSearchParams({
     domain: S.activeDomain || 'all',
-    folder_role: S.activeFolderRole || 'inbox',
     search,
+    limit: String(S.pageLimit || 50),
+    position: String(S.pagePos || 0),
   });
-  if (S.activeMailboxFilter) params.set('mailbox_email', S.activeMailboxFilter);
+  if (S.activeFolderId) {
+    params.set('folder_id', S.activeFolderId);
+    if (S.activeMailboxFilter) params.set('mailbox_email', S.activeMailboxFilter);
+    else if (S.folderOwnerMailbox) params.set('mailbox_email', S.folderOwnerMailbox);
+  } else {
+    params.set('folder_role', S.activeFolderRole || 'inbox');
+    if (S.activeMailboxFilter) params.set('mailbox_email', S.activeMailboxFilter);
+  }
 
   try {
     const data = await api('/api/webmail/messages?' + params.toString());
     S.folders = data.mailboxes || [];
-    S.activeFolderRole = data.activeFolderRole || S.activeFolderRole || 'inbox';
+    S.folderOwnerMailbox = data.folder_owner_mailbox || S.folderOwnerMailbox || '';
+    if (!S.activeFolderId) S.activeFolderRole = data.activeFolderRole || S.activeFolderRole || 'inbox';
     S.messages = data.messages || [];
     S.domainStats = data.domain_stats || {};
     S.allUnread = data.all_unread || 0;
+    S.totalMsgs = Number(data.total || 0);
+    S.hasMore = Boolean(data.has_more);
 
     renderDomainStrip();
 
@@ -1811,17 +2013,53 @@ async function loadWebmail(roleOverride, silent=false) {
     document.title = S.allUnread > 0 ? `(${S.allUnread}) WildMail · 泛子域自建邮局` : 'WildMail · 泛子域自建邮局';
 
     const domEnc = encodeURIComponent(S.activeDomain || 'all');
-    document.getElementById('wm-folders').innerHTML = S.folders.map(f => {
+    const sysFolders = S.folders.filter(f => !f.custom);
+    const customFolders = S.folders.filter(f => f.custom);
+
+    let foldersHtml = sysFolders.map(f => {
       const roleKey = f.role || f.id;
-      const isAct = (f.role && f.role === S.activeFolderRole) || (!f.role && f.id === S.activeFolderRole);
-      return `<a class="wm-folder ${isAct?'active':''}" href="#/webmail/${domEnc}/${encodeURIComponent(roleKey)}">
+      const isAct = !S.activeFolderId && f.role === S.activeFolderRole;
+      const href = isAdminUser() ? `#/webmail/${domEnc}/${encodeURIComponent(roleKey)}` : `#/webmail/${encodeURIComponent(roleKey)}`;
+      return `<a class="wm-folder ${isAct?'active':''}" href="${href}">
         <span>${esc(ROLE_NAMES[f.role]||('📁 '+f.name))}</span>
         ${f.unreadEmails>0?`<span class="badge badge-blue">${f.unreadEmails}</span>`:`<span class="muted" style="font-size:11px;">${f.totalEmails||''}</span>`}
       </a>`;
     }).join('');
 
-    const curF = S.folders.find(f => (f.role || f.id) === S.activeFolderRole);
-    document.getElementById('wm-list-title').textContent = curF ? (ROLE_NAMES[curF.role] || curF.name) : '邮件列表';
+    foldersHtml += `<div class="wm-folder-sep">
+      <span>自定义文件夹</span>
+      <button type="button" class="wm-folder-op-btn" title="新建自定义文件夹" onclick="createCustomFolder()">➕ 新建</button>
+    </div>`;
+    if (customFolders.length) {
+      foldersHtml += customFolders.map(f => {
+        const isAct = Boolean(S.activeFolderId && S.activeFolderId === f.id);
+        const href = isAdminUser()
+          ? `#/webmail/${domEnc}/folder/${encodeURIComponent(f.id)}`
+          : `#/webmail/folder/${encodeURIComponent(f.id)}`;
+        const fMb = f.mailbox_email || S.folderOwnerMailbox || '';
+        return `<div class="wm-folder-row">
+          <a class="wm-folder ${isAct?'active':''}" href="${href}" title="${esc(f.name)}">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📁 ${esc(f.name)}</span>
+            ${f.unreadEmails>0?`<span class="badge badge-blue">${f.unreadEmails}</span>`:`<span class="muted" style="font-size:11px;">${f.totalEmails||''}</span>`}
+          </a>
+          <span class="wm-folder-ops">
+            <button type="button" class="wm-folder-op-btn" title="重命名" onclick="renameCustomFolder('${escJs(f.id)}','${escJs(f.name)}','${escJs(fMb)}')">✏️</button>
+            <button type="button" class="wm-folder-op-btn" title="删除文件夹" onclick="deleteCustomFolder('${escJs(f.id)}','${escJs(f.name)}','${escJs(fMb)}')">🗑️</button>
+          </span>
+        </div>`;
+      }).join('');
+    } else {
+      foldersHtml += `<div class="muted" style="font-size:11.5px;padding:4px 8px;">暂无自定义文件夹</div>`;
+    }
+    document.getElementById('wm-folders').innerHTML = foldersHtml;
+
+    const bulkMoveSel = document.getElementById('wm-bulk-move');
+    if (bulkMoveSel) bulkMoveSel.innerHTML = buildMoveOptionsHtml();
+
+    const curF = S.activeFolderId
+      ? S.folders.find(f => f.id === S.activeFolderId)
+      : S.folders.find(f => f.role === S.activeFolderRole);
+    document.getElementById('wm-list-title').textContent = curF ? (ROLE_NAMES[curF.role] || ('📁 ' + curF.name)) : '邮件列表';
     const scopeEl = document.getElementById('wm-scope-badge');
     if (isPrivilegedUser()) {
       scopeEl.textContent = `@${S.status.mailbox_domain || S.activeDomain}（含任意子域/别名）`;
@@ -1833,40 +2071,178 @@ async function loadWebmail(roleOverride, silent=false) {
       scopeEl.textContent = S.activeMailboxFilter || (S.activeDomain === 'all' ? '全部域名' : S.activeDomain);
       scopeEl.className = `badge ${S.activeDomain === 'all' ? 'badge-gray' : 'badge-blue'}`;
     }
-    document.getElementById('wm-total').textContent = `${data.total || 0} 封`;
+    document.getElementById('wm-total').textContent = `${S.totalMsgs} 封`;
     document.getElementById('btn-empty-folder').classList.toggle('hidden', !(curF && (curF.role === 'trash' || curF.role === 'junk') && S.messages.length > 0));
+
+    // Pagination bar
+    const pager = document.getElementById('wm-pager');
+    const totalPages = Math.max(1, Math.ceil(S.totalMsgs / (S.pageLimit || 50)));
+    const curPage = Math.floor((S.pagePos || 0) / (S.pageLimit || 50)) + 1;
+    if (S.totalMsgs > (S.pageLimit || 50) || (S.pagePos || 0) > 0) {
+      pager.classList.remove('hidden');
+      document.getElementById('wm-page-info').textContent = `第 ${curPage} / ${totalPages} 页 · 共 ${S.totalMsgs} 封`;
+      document.getElementById('btn-page-prev').disabled = (S.pagePos || 0) <= 0;
+      document.getElementById('btn-page-next').disabled = !S.hasMore;
+    } else {
+      pager.classList.add('hidden');
+    }
+
     renderMailList();
   } catch (e) { if (!silent) toast('读取邮件失败: ' + e.message, 'err'); }
 }
 
-function renderMailList() {
-  const listEl = document.getElementById('wm-list');
+function msgSelectKey(id, mbEmail) { return `${id}||${mbEmail || ''}`; }
+
+function toggleSelectMsg(id, mbEmail, checked) {
+  const key = msgSelectKey(id, mbEmail);
+  if (checked) S.selectedMsgs.set(key, { id, mailbox_email: mbEmail || '' });
+  else S.selectedMsgs.delete(key);
+  syncBulkBar();
+  renderMailList();
+}
+
+function toggleSelectAllMsgs(checked) {
+  const items = getVisibleMailItems();
+  if (checked) {
+    for (const m of items) S.selectedMsgs.set(msgSelectKey(m.id, m._mailbox_email || ''), { id: m.id, mailbox_email: m._mailbox_email || '' });
+  } else {
+    S.selectedMsgs.clear();
+  }
+  syncBulkBar();
+  renderMailList();
+}
+
+function clearSelectedMsgs() {
+  S.selectedMsgs.clear();
+  syncBulkBar();
+  renderMailList();
+}
+
+function syncBulkBar() {
+  const bar = document.getElementById('wm-bulk-bar');
+  const chkAll = document.getElementById('wm-chk-all');
+  const cnt = S.selectedMsgs.size;
+  if (bar) {
+    bar.classList.toggle('hidden', cnt <= 0);
+    document.getElementById('wm-bulk-cnt').textContent = `已选 ${cnt} 封`;
+    const trashBtn = document.getElementById('btn-bulk-trash');
+    if (trashBtn) trashBtn.classList.toggle('hidden', S.activeFolderRole === 'trash');
+  }
+  if (chkAll) {
+    const vis = getVisibleMailItems();
+    chkAll.checked = vis.length > 0 && vis.every(m => S.selectedMsgs.has(msgSelectKey(m.id, m._mailbox_email || '')));
+  }
+}
+
+async function doBatchAction(payload) {
+  const items = Array.from(S.selectedMsgs.values());
+  if (!items.length) return;
+  if (payload.destroy && !confirm(`确认彻底删除选中的 ${items.length} 封邮件？此操作不可恢复。`)) return;
+  try {
+    const r = await api('/api/webmail/batch-action', {
+      method: 'POST',
+      body: JSON.stringify({ items, ...payload }),
+    });
+    toast(`已批量处理 ${r.count || items.length} 封邮件`);
+    if (payload.destroy || payload.move_to_mailbox_id || payload.move_to_role) {
+      if (S.activeMsg && S.selectedMsgs.has(msgSelectKey(S.activeMsg.id, S.activeMsg._mailbox_email || ''))) {
+        S.activeMsg = null;
+        setMobileReading(false);
+        document.getElementById('wm-detail-pane').innerHTML = '<div style="padding:48px;text-align:center;color:var(--muted);">请选择邮件</div>';
+      }
+    }
+    S.selectedMsgs.clear();
+    syncBulkBar();
+    await loadWebmail();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function doBatchMove(val) {
+  const target = parseMoveTarget(val);
+  if (target) doBatchAction(target);
+}
+
+async function createCustomFolder() {
+  const name = prompt('请输入新建自定义文件夹名称（例如：账单、工作、重要凭证）：', '');
+  if (!name || !name.trim()) return;
+  try {
+    await api('/api/webmail/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name: name.trim(), mailbox_email: S.activeMailboxFilter || S.folderOwnerMailbox || '' }),
+    });
+    toast(`文件夹「${name.trim()}」已创建`);
+    await loadWebmail();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function renameCustomFolder(folderId, oldName, mbEmail) {
+  const name = prompt(`重命名文件夹「${oldName}」为：`, oldName);
+  if (!name || !name.trim() || name.trim() === oldName) return;
+  try {
+    await api(`/api/webmail/folders/${encodeURIComponent(folderId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ name: name.trim(), mailbox_email: mbEmail || S.folderOwnerMailbox || '' }),
+    });
+    toast('文件夹已重命名');
+    await loadWebmail();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function deleteCustomFolder(folderId, name, mbEmail) {
+  if (!confirm(`确认删除自定义文件夹「${name}」？（若文件夹内仍有邮件，请先移走或删除邮件）`)) return;
+  try {
+    await api(`/api/webmail/folders/${encodeURIComponent(folderId)}?` + new URLSearchParams({ mailbox_email: mbEmail || S.folderOwnerMailbox || '' }).toString(), {
+      method: 'DELETE',
+    });
+    toast(`已删除文件夹「${name}」`);
+    if (S.activeFolderId === folderId) {
+      S.activeFolderId = '';
+      S.activeFolderRole = 'inbox';
+      navigateHash(isAdminUser() ? `#/webmail/${encodeURIComponent(S.activeDomain || 'all')}/inbox` : '#/webmail/inbox');
+    } else {
+      await loadWebmail();
+    }
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function getVisibleMailItems() {
   let items = S.messages || [];
   if (S.mailFilter === 'unread') items = items.filter(m => !(m.keywords && m.keywords.$seen));
   if (S.mailFilter === 'starred') items = items.filter(m => Boolean(m.keywords && m.keywords.$flagged));
+  return items;
+}
+
+function renderMailList() {
+  const listEl = document.getElementById('wm-list');
+  const items = getVisibleMailItems();
+  syncBulkBar();
   if (!items.length) {
     listEl.innerHTML = '<div style="padding:48px 16px;text-align:center;color:var(--muted);"><div style="font-size:28px;margin-bottom:8px;">📭</div><div>暂无符合条件的邮件</div></div>';
     return;
   }
-  const isSent = S.activeFolderRole === 'sent';
+  const isSent = S.activeFolderRole === 'sent' || S.activeFolderRole === 'drafts';
   const showRecipientChip = canWildcardSend();
   listEl.innerHTML = items.map(m => {
     const unread = !(m.keywords && m.keywords.$seen), starred = Boolean(m.keywords && m.keywords.$flagged);
+    const isDraft = S.activeFolderRole === 'drafts' || Boolean(m.keywords && m.keywords.$draft);
     const mbEmail = m._mailbox_email || '';
+    const selKey = msgSelectKey(m.id, mbEmail);
+    const isSel = S.selectedMsgs.has(selKey);
     const fromStr = (m.from && m.from[0]) ? (m.from[0].name || m.from[0].email) : '(无发件人)';
     const toAddr = (m.to && m.to[0]) ? m.to[0].email : '';
-    const primaryLine = isSent ? (toAddr || '(无收件人)') : fromStr;
+    const primaryLine = isSent ? (toAddr || '(待填收件人)') : fromStr;
     const chipText = showRecipientChip
       ? (isSent
           ? `发: ${(m.from && m.from[0]) ? m.from[0].email : mbEmail}`
           : (toAddr ? `收: ${toAddr}` : (m._domain || '')))
       : '';
     const isAct = S.activeMsg && S.activeMsg.id === m.id && (S.activeMsg._mailbox_email || '') === mbEmail;
-    return `<div class="wm-row ${unread?'unread':''} ${isAct?'active':''}" onclick="openMessage('${escJs(m.id)}','${escJs(mbEmail)}')">
+    return `<div class="wm-row ${unread?'unread':''} ${isAct?'active':''} ${isSel?'selected':''}" onclick="openMessage('${escJs(m.id)}','${escJs(mbEmail)}')">
+      <input type="checkbox" class="wm-row-chk" ${isSel?'checked':''} onclick="event.stopPropagation()" onchange="toggleSelectMsg('${escJs(m.id)}','${escJs(mbEmail)}',this.checked)" />
       <div class="wm-avatar" style="${avatarStyle(primaryLine)}">${esc(avatarInitial(primaryLine))}</div>
       <div class="wm-row-content">
         <div class="wm-row-top">
-          <span style="display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${unread?'font-weight:700;color:#0f172a;':'color:#334155;font-weight:500;'}">${unread?'<span class="unread-dot"></span>':''}${esc(primaryLine)}</span>
+          <span style="display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${unread?'font-weight:700;color:#0f172a;':'color:#334155;font-weight:500;'}">${unread?'<span class="unread-dot"></span>':''}${isDraft?'<span class="badge badge-warn" style="margin-right:5px;padding:1px 6px;font-size:10.5px;">草稿</span>':''}${esc(primaryLine)}</span>
           <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
             <span class="star-btn ${starred?'on':''}" onclick="event.stopPropagation();msgAction('${escJs(m.id)}','${escJs(mbEmail)}',{flagged:${!starred}})">★</span>
             ${esc(fmtDate(m.receivedAt))}
@@ -1913,12 +2289,37 @@ async function openMessage(msgId, mbEmail) {
   }
 }
 
+function moveCurrentMsg(val) {
+  const m = S.activeMsg;
+  const target = parseMoveTarget(val);
+  if (!m || !target) return;
+  msgAction(m.id, m._mailbox_email || '', target);
+}
+
+async function openRawEmlModal() {
+  const m = S.activeMsg;
+  if (!m) return;
+  const mbEmail = m._mailbox_email || '';
+  const qs = new URLSearchParams({ mailbox_email: mbEmail });
+  document.getElementById('raw-eml-pre').textContent = '加载原始邮件报文中...';
+  document.getElementById('raw-eml-meta').textContent = '';
+  document.getElementById('raw-eml-dl-link').href = `/api/webmail/messages/${encodeURIComponent(m.id)}/raw?${qs.toString()}&download=1`;
+  document.getElementById('raw-eml-modal').classList.remove('hidden');
+  try {
+    const res = await api(`/api/webmail/messages/${encodeURIComponent(m.id)}/raw?${qs.toString()}`);
+    document.getElementById('raw-eml-meta').textContent = `原始大小：${Math.ceil((res.size || 0) / 1024)} KB${res.truncated ? '（预览已截断至前 512KB，完整内容请点击右侧下载 .eml）' : ''}`;
+    document.getElementById('raw-eml-pre').textContent = res.raw || '(空)';
+  } catch (e) {
+    document.getElementById('raw-eml-pre').textContent = '加载失败: ' + e.message;
+  }
+}
+
 function renderMessageDetail(m) {
   const pane = document.getElementById('wm-detail-pane');
   const mbEmail = m._mailbox_email || '';
   const origTo = (m.to && m.to[0] && m.to[0].email) ? m.to[0].email : mbEmail;
-  const replyTarget = (m.replyTo && m.replyTo[0] && m.replyTo[0].email) ? m.replyTo[0].email : ((m.from && m.from[0]) ? m.from[0].email : '');
   const starred = Boolean(m.keywords && m.keywords.$flagged);
+  const isDraft = S.activeFolderRole === 'drafts' || Boolean(m.keywords && m.keywords.$draft);
   let htmlBody = '', textBody = ''; const bv = m.bodyValues || {};
   for (const p of (m.htmlBody || [])) { if (bv[p.partId]) htmlBody += bv[p.partId].value; }
   for (const p of (m.textBody || [])) { if (bv[p.partId]) textBody += bv[p.partId].value; }
@@ -1927,20 +2328,29 @@ function renderMessageDetail(m) {
   const replyBtnText = canWildcardSend() ? '↩️ 用原地址回复' : '↩️ 回复';
   const senderLabel = (m.from && m.from[0]) ? (m.from[0].name || m.from[0].email) : '?';
   const midJs = escJs(m.id), mbJs = escJs(mbEmail);
+  const showRestore = S.activeFolderRole === 'junk' || S.activeFolderRole === 'trash';
+  const restoreLabel = S.activeFolderRole === 'junk' ? '📥 不是垃圾邮件' : '📥 还原到收件箱';
   pane.innerHTML = `
     <div class="wm-mobile-back">
       <button class="btn-sm" onclick="closeMobileReading()">← 返回邮件列表</button>
-      <button class="btn-primary btn-sm" onclick="replyCurrentMsg()">↩️ 回复</button>
+      ${isDraft
+        ? '<button class="btn-primary btn-sm" onclick="editCurrentDraft()">✏️ 继续编辑</button>'
+        : '<button class="btn-primary btn-sm" onclick="replyCurrentMsg()">↩️ 回复</button>'}
     </div>
     <div class="wm-detail-head">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
-        <h3 style="margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;">${esc(m.subject||'(无主题)')}</h3>
+        <h3 style="margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;">${isDraft?'<span class="badge badge-warn" style="margin-right:6px;vertical-align:middle;">草稿</span>':''}${esc(m.subject||'(无主题)')}</h3>
         <div class="row-inline" style="gap:6px;">
-          <button class="btn-primary btn-sm" onclick="replyCurrentMsg()">${replyBtnText}</button>
-          <button class="btn-sm" onclick="forwardCurrentMsg()">➡️ 转发</button>
+          ${isDraft ? '<button class="btn-primary btn-sm" onclick="editCurrentDraft()">✏️ 继续编辑草稿</button>' : `
+            <button class="btn-primary btn-sm" onclick="replyCurrentMsg()">${replyBtnText}</button>
+            <button class="btn-sm" onclick="replyAllCurrentMsg()">↩️ 回复全部</button>
+            <button class="btn-sm" onclick="forwardCurrentMsg()">➡️ 转发</button>
+          `}
           <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{flagged:${!starred}})">${starred?'★ 取消星标':'☆ 星标'}</button>
           <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{seen:false})">✉️ 标未读</button>
-          ${S.activeFolderRole==='junk' ? `<button class="btn-success btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'inbox'})">📥 移回收件箱</button>` : ''}
+          ${showRestore ? `<button class="btn-success btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'inbox'})">${restoreLabel}</button>` : ''}
+          <select class="wm-move-sel" onchange="if(this.value){moveCurrentMsg(this.value);this.value='';}">${buildMoveOptionsHtml()}</select>
+          <button class="btn-sm" onclick="openRawEmlModal()" title="查看原始邮件头与下载 .eml">🧾 原文</button>
           ${S.activeFolderRole!=='trash' ? `<button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'trash'})">🗑️ 回收站</button>` : ''}
           <button class="btn-danger btn-sm" onclick="msgAction('${midJs}','${mbJs}',{destroy:true})">彻底删除</button>
         </div>
@@ -1951,6 +2361,7 @@ function renderMessageDetail(m) {
           <div><strong>发件人：</strong><span style="color:var(--text);">${esc(fmtAddrList(m.from))}</span></div>
           <div><strong>收件人：</strong><span class="badge badge-blue">${esc(fmtAddrList(m.to)||origTo)}</span>${isAdminUser() && m._domain?` <span class="badge badge-gray">所属域：${esc(m._domain)}</span>`:''}${htmlBody && textBody ? `<button class="btn-ghost btn-sm" style="margin-left:8px;" onclick="S.showRawText=!S.showRawText;renderMessageDetail(S.activeMsg)">${S.showRawText?'切回 HTML 视图':'查看纯文本'}</button>` : ''}</div>
           ${m.cc && m.cc.length ? `<div><strong>抄送：</strong>${esc(fmtAddrList(m.cc))}</div>` : ''}
+          ${m.bcc && m.bcc.length ? `<div><strong>密送：</strong>${esc(fmtAddrList(m.bcc))}</div>` : ''}
           <div><strong>时间：</strong>${esc(fmtDate(m.receivedAt))}</div>
           ${parseAuthBadges(m['header:Authentication-Results:asText'] || '')}
         </div>
@@ -2070,6 +2481,75 @@ function applyRecentSender(val) {
   updateComposePreview();
 }
 
+function toggleBccField(forceShow) {
+  const wrap = document.getElementById('cp-bcc-wrap');
+  const show = forceShow !== undefined ? Boolean(forceShow) : wrap.classList.contains('hidden');
+  wrap.classList.toggle('hidden', !show);
+  document.getElementById('cp-bcc-toggle').textContent = show ? '隐藏密送' : '+ 密送 Bcc';
+  if (show && forceShow === undefined) document.getElementById('cp-bcc').focus();
+}
+
+function onComposeFilesPicked(input) {
+  const picked = Array.from(input.files || []);
+  for (const f of picked) S.composeFiles.push(f);
+  input.value = '';
+  renderComposeAtts();
+}
+
+function removeComposeFile(idx) {
+  S.composeFiles.splice(idx, 1);
+  renderComposeAtts();
+}
+
+function removeKeptDraftAtt(blobId) {
+  S.composeKeptAtts = S.composeKeptAtts.filter(a => a.blobId !== blobId);
+  renderComposeAtts();
+}
+
+function renderComposeAtts() {
+  const box = document.getElementById('cp-att-list');
+  if (!box) return;
+  const parts = [];
+  for (const a of (S.composeKeptAtts || [])) {
+    parts.push(`<span class="wm-att-chip kept">📎 ${esc(a.name || '附件')} (${Math.max(1, Math.ceil((a.size || 0) / 1024))}KB)<button type="button" class="wm-att-rm" title="移除附件" onclick="removeKeptDraftAtt('${escJs(a.blobId)}')">✕</button></span>`);
+  }
+  (S.composeFiles || []).forEach((f, idx) => {
+    parts.push(`<span class="wm-att-chip">📎 ${esc(f.name)} (${Math.max(1, Math.ceil((f.size || 0) / 1024))}KB)<button type="button" class="wm-att-rm" title="移除附件" onclick="removeComposeFile(${idx})">✕</button></span>`);
+  });
+  box.innerHTML = parts.length ? parts.join('') : '<span class="muted" style="font-size:12px;">暂未添加附件</span>';
+}
+
+function openSigModal() {
+  document.getElementById('sig-modal-txt').value = (S.status && S.status.signature) || '';
+  document.getElementById('sig-modal').classList.remove('hidden');
+}
+
+async function saveSignatureValue(sig) {
+  const res = await api('/api/webmail/signature', { method: 'PUT', body: JSON.stringify({ signature: sig }) });
+  if (S.status) S.status.signature = res.signature || '';
+  if (S.selfMailbox) S.selfMailbox.signature = res.signature || '';
+  const accEl = document.getElementById('self-sig-input');
+  if (accEl) accEl.value = res.signature || '';
+  return res.signature || '';
+}
+
+async function saveSignatureFromModal() {
+  const btn = document.getElementById('btn-save-sig-modal'); btn.disabled = true; btn.textContent = '保存中...';
+  try {
+    await saveSignatureValue(document.getElementById('sig-modal-txt').value);
+    toast('个人发件签名已保存');
+    closeModal('sig-modal');
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = '💾 保存签名'; }
+}
+
+async function saveSignatureFromAccount() {
+  try {
+    await saveSignatureValue(document.getElementById('self-sig-input').value);
+    toast('个人发件签名已保存');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 function openCompose(preset={}) {
   const wildcard = canWildcardSend();
   const adminWrap = document.getElementById('cp-from-admin-wrap');
@@ -2102,19 +2582,64 @@ function openCompose(preset={}) {
     updateComposePreview();
   }
 
+  const isDraft = Boolean(preset.isDraft);
+  const sig = ((S.status && S.status.signature) || '').trim();
+  let bodyVal = preset.body || '';
+  if (!isDraft && sig) {
+    bodyVal = bodyVal ? `\n\n-- \n${sig}${bodyVal}` : `\n\n-- \n${sig}`;
+  }
+
+  document.getElementById('cp-modal-title').textContent = isDraft ? '📝 编辑草稿' : '✉️ 发送邮件';
+  document.getElementById('cp-draft-badge').classList.toggle('hidden', !isDraft);
   document.getElementById('cp-to').value = preset.to || '';
-  document.getElementById('cp-cc').value = '';
+  document.getElementById('cp-cc').value = preset.cc || '';
+  document.getElementById('cp-bcc').value = preset.bcc || '';
+  toggleBccField(Boolean(preset.bcc));
   document.getElementById('cp-subj').value = preset.subject || '';
-  document.getElementById('cp-body').value = preset.body || '';
-  document.getElementById('cp-is-html').checked = false;
+  document.getElementById('cp-body').value = bodyVal;
+  document.getElementById('cp-is-html').checked = Boolean(preset.isHtml);
   document.getElementById('cp-reply-to').value = preset.inReplyTo || '';
   document.getElementById('cp-refs').value = preset.references || '';
+  document.getElementById('cp-draft-id').value = preset.draftId || '';
+  document.getElementById('cp-draft-mb').value = preset.draftMailbox || '';
   document.getElementById('cp-files').value = '';
+  S.composeFiles = [];
+  S.composeKeptAtts = (preset.keptAtts || []).map(a => ({ blobId: a.blobId, name: a.name, size: a.size }));
+  renderComposeAtts();
+
   document.getElementById('compose-modal').classList.remove('hidden');
   setTimeout(() => {
     const focusEl = (!wildcard || document.getElementById('cp-prefix').value.trim()) ? document.getElementById('cp-to') : document.getElementById('cp-prefix');
     if (focusEl) focusEl.focus();
   }, 50);
+}
+
+function editCurrentDraft() {
+  const m = S.activeMsg || {}, bv = m.bodyValues || {};
+  const mbEmail = m._mailbox_email || '';
+  const fromAddr = (m.from && m.from[0] && m.from[0].email) ? m.from[0].email : mbEmail;
+  const toStr = (m.to || []).map(x => x.email).filter(Boolean).join(', ');
+  const ccStr = (m.cc || []).map(x => x.email).filter(Boolean).join(', ');
+  const bccStr = (m.bcc || []).map(x => x.email).filter(Boolean).join(', ');
+  let htmlBody = '', textBody = '';
+  for (const p of (m.htmlBody || [])) { if (bv[p.partId]) htmlBody += bv[p.partId].value; }
+  for (const p of (m.textBody || [])) { if (bv[p.partId]) textBody += bv[p.partId].value; }
+  const useHtml = Boolean(htmlBody && !textBody);
+  openCompose({
+    isDraft: true,
+    draftId: m.id || '',
+    draftMailbox: mbEmail,
+    from: fromAddr,
+    to: toStr,
+    cc: ccStr,
+    bcc: bccStr,
+    subject: m.subject || '',
+    body: useHtml ? htmlBody : (textBody || htmlBody || ''),
+    isHtml: useHtml,
+    inReplyTo: (m.inReplyTo && m.inReplyTo[0]) ? `<${m.inReplyTo[0]}>` : '',
+    references: (m.references || []).map(r => `<${r}>`).join(' '),
+    keptAtts: (m.attachments || []).filter(a => a && a.blobId),
+  });
 }
 
 function replyCurrentMsg() {
@@ -2128,6 +2653,33 @@ function replyCurrentMsg() {
   const mid = (m.messageId && m.messageId[0]) ? `<${m.messageId[0]}>` : '';
   const quoted = text ? `\n\n> ${fmtAddrList(m.from)} 于 ${fmtDate(m.receivedAt)} 写道：\n> ` + text.trim().split('\n').slice(0, 12).join('\n> ') : '';
   openCompose({ from: origTo, to: replyTarget, subject: subj, body: quoted, inReplyTo: mid, references: mid });
+}
+
+function replyAllCurrentMsg() {
+  const m = S.activeMsg || {}, bv = m.bodyValues || {};
+  const mbEmail = m._mailbox_email || '';
+  const origTo = (m.to && m.to[0] && m.to[0].email) ? m.to[0].email : mbEmail;
+  const selfSet = new Set([origTo, mbEmail, (S.status && S.status.mailbox_email) || ''].filter(Boolean).map(x => x.toLowerCase()));
+  const primaryTo = (m.replyTo && m.replyTo[0] && m.replyTo[0].email) ? m.replyTo[0].email : ((m.from && m.from[0]) ? m.from[0].email : '');
+  const toSeen = new Set();
+  const toList = [];
+  if (primaryTo) { toSeen.add(primaryTo.toLowerCase()); toList.push(primaryTo); }
+  const ccList = [];
+  for (const arr of [m.to || [], m.cc || []]) {
+    for (const item of arr) {
+      const em = (item && item.email || '').trim();
+      const low = em.toLowerCase();
+      if (!em || selfSet.has(low) || toSeen.has(low)) continue;
+      toSeen.add(low);
+      ccList.push(em);
+    }
+  }
+  let text = '';
+  for (const p of (m.textBody || [])) { if (bv[p.partId]) text += bv[p.partId].value; }
+  const subj = (m.subject || '').toLowerCase().startsWith('re:') ? m.subject : `Re: ${m.subject || ''}`;
+  const mid = (m.messageId && m.messageId[0]) ? `<${m.messageId[0]}>` : '';
+  const quoted = text ? `\n\n> ${fmtAddrList(m.from)} 于 ${fmtDate(m.receivedAt)} 写道：\n> ` + text.trim().split('\n').slice(0, 12).join('\n> ') : '';
+  openCompose({ from: origTo, to: toList.join(', '), cc: ccList.join(', '), subject: subj, body: quoted, inReplyTo: mid, references: mid });
 }
 
 function forwardCurrentMsg() {
@@ -2147,6 +2699,39 @@ function genRandomFrom(withSub) {
   updateComposePreview();
 }
 
+function buildComposeFormData(fromAddr) {
+  const fd = new FormData(), isHtml = document.getElementById('cp-is-html').checked;
+  fd.append('from_addr', fromAddr);
+  fd.append('to', document.getElementById('cp-to').value.trim());
+  fd.append('cc', document.getElementById('cp-cc').value.trim());
+  fd.append('bcc', document.getElementById('cp-bcc').value.trim());
+  fd.append('subject', document.getElementById('cp-subj').value);
+  fd.append(isHtml ? 'body_html' : 'body_text', document.getElementById('cp-body').value);
+  fd.append('in_reply_to', document.getElementById('cp-reply-to').value);
+  fd.append('references', document.getElementById('cp-refs').value);
+  fd.append('mailbox_email', S.activeMailboxFilter || '');
+  fd.append('draft_id', document.getElementById('cp-draft-id').value);
+  fd.append('draft_mailbox_email', document.getElementById('cp-draft-mb').value);
+  fd.append('keep_blob_ids', (S.composeKeptAtts || []).map(a => a.blobId).join(','));
+  for (const f of (S.composeFiles || [])) fd.append('files', f);
+  return fd;
+}
+
+async function doSaveDraft() {
+  const fromAddr = canWildcardSend() ? getComposedFromAddress() : (S.status.mailbox_email || '');
+  const btn = document.getElementById('btn-save-draft'); btn.disabled = true; btn.textContent = '保存中...';
+  try {
+    const fd = buildComposeFormData(fromAddr);
+    const res = await api('/api/webmail/drafts', { method: 'POST', body: fd });
+    document.getElementById('cp-draft-id').value = res.draft_id || '';
+    document.getElementById('cp-draft-mb').value = res.mailbox_email || '';
+    document.getElementById('cp-draft-badge').classList.remove('hidden');
+    toast('草稿已保存至草稿箱');
+    loadWebmail(undefined, true);
+  } catch (e) { toast('保存草稿失败: ' + e.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = '💾 存草稿'; }
+}
+
 async function doSendMail() {
   const fromAddr = canWildcardSend() ? getComposedFromAddress() : (S.status.mailbox_email || '');
   if (!fromAddr) {
@@ -2156,16 +2741,7 @@ async function doSendMail() {
   }
   const btn = document.getElementById('btn-send-mail'); btn.disabled = true; btn.textContent = '发送中...';
   try {
-    const fd = new FormData(), isHtml = document.getElementById('cp-is-html').checked;
-    fd.append('from_addr', fromAddr);
-    fd.append('to', document.getElementById('cp-to').value.trim());
-    fd.append('cc', document.getElementById('cp-cc').value.trim());
-    fd.append('subject', document.getElementById('cp-subj').value);
-    fd.append(isHtml ? 'body_html' : 'body_text', document.getElementById('cp-body').value);
-    fd.append('in_reply_to', document.getElementById('cp-reply-to').value);
-    fd.append('references', document.getElementById('cp-refs').value);
-    fd.append('mailbox_email', S.activeMailboxFilter || '');
-    for (const f of document.getElementById('cp-files').files) fd.append('files', f);
+    const fd = buildComposeFormData(fromAddr);
     const res = await api('/api/webmail/send', { method: 'POST', body: fd });
     toast(`发送成功（发件人：${res.from}${res.archived_to_sent ? ' · 已归档至已发送' : ''}）`);
     closeModal('compose-modal'); await refreshCoreData(); loadWebmail();
@@ -2635,6 +3211,8 @@ async function loadAccountTab() {
     const info = await api('/api/mailbox/self');
     S.selfMailbox = info;
     document.getElementById('self-email-txt').textContent = info.email || '';
+    const sigEl = document.getElementById('self-sig-input');
+    if (sigEl) sigEl.value = info.signature || '';
     const host = info.mail_hostname || 'mail.example.com';
     const rm = roleMeta(info.role || 'user');
     document.getElementById('self-client-box').innerHTML = `<table>

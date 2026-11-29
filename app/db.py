@@ -141,6 +141,7 @@ def init_db() -> None:
             forward_enabled INTEGER NOT NULL DEFAULT 0,
             forward_to TEXT DEFAULT '',
             forward_keep_copy INTEGER NOT NULL DEFAULT 1,
+            signature TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL
         );
 
@@ -215,6 +216,8 @@ def init_db() -> None:
         cur.execute("ALTER TABLE mailboxes ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
         cur.execute("UPDATE mailboxes SET role = 'super_admin' WHERE is_admin = 1")
         cur.execute("UPDATE mailboxes SET role = 'user' WHERE is_admin = 0 OR is_admin IS NULL")
+    if "signature" not in mb_cols:
+        cur.execute("ALTER TABLE mailboxes ADD COLUMN signature TEXT NOT NULL DEFAULT ''")
 
     # Normalize legacy session roles safely
     cur.execute("UPDATE sessions SET role = 'super_admin' WHERE role = 'admin' AND (mailbox_email IS NULL OR mailbox_email = '')")
