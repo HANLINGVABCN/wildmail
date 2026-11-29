@@ -594,17 +594,17 @@
 <!-- 2. LOGIN VIEW -->
 <div id="view-login" class="auth-wrap hidden">
   <div class="auth-card">
-    <div class="brand"><span class="brand-emblem">📮</span><span>WildMail 登录</span></div>
-    <div class="subtitle">支持管理员账号、管理邮箱或任意普通邮箱直接登录</div>
+    <div class="brand"><span class="brand-emblem">📮</span><span>WildMail</span></div>
+    <div class="subtitle">请登录您的账号</div>
     <div id="login-step-1">
       <label class="field">
-        <span>账号或邮箱地址</span>
-        <input id="lg-user" autocomplete="username" placeholder="管理员账号 或 user@example.com" onkeydown="if(event.key==='Enter')document.getElementById('lg-pass').focus()" />
+        <span>账号</span>
+        <input id="lg-user" autocomplete="username" placeholder="请输入账号" onkeydown="if(event.key==='Enter')document.getElementById('lg-pass').focus()" />
       </label>
       <label class="field">
         <span>密码</span>
         <div class="pw-wrap">
-          <input id="lg-pass" type="password" autocomplete="current-password" placeholder="请输入登录密码" onkeydown="if(event.key==='Enter')doLogin()" />
+          <input id="lg-pass" type="password" autocomplete="current-password" placeholder="请输入密码" onkeydown="if(event.key==='Enter')doLogin()" />
           <button type="button" class="pw-eye" onclick="togglePwVis('lg-pass', this)" title="显示/隐藏密码">👁</button>
         </div>
       </label>
