@@ -264,6 +264,41 @@
     color: #991b1b; font-size: 12.5px;
   }
 
+  /* Invite Cards & Mounted Applications */
+  .inv-card {
+    background: #fff; border: 1px solid var(--border); border-radius: var(--radius);
+    box-shadow: var(--shadow); margin-bottom: 14px; overflow: hidden;
+    border-left: 4px solid var(--primary);
+  }
+  .inv-card.lvl-2 { border-left-color: var(--success); }
+  .inv-card.is-archived { border-left-color: #94a3b8; opacity: .88; }
+  .inv-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 14px 18px; background: #fafbff; border-bottom: 1px solid var(--border);
+  }
+  .inv-code-txt {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 15px; font-weight: 700;
+    letter-spacing: .04em; color: var(--text); background: #eef2ff; border: 1px solid rgba(79,70,229,.18);
+    padding: 3px 10px; border-radius: 8px;
+  }
+  .inv-card.lvl-2 .inv-code-txt { background: #ecfdf5; border-color: rgba(16,185,129,.22); color: #065f46; }
+  .inv-card.is-archived .inv-code-txt { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; text-decoration: line-through; }
+  .inv-apps-wrap { padding: 12px 18px; }
+  .inv-app-row {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 11px 13px; border: 1px solid #eef2f7; border-radius: 10px; background: #fcfdff; margin-bottom: 8px;
+  }
+  .inv-app-row:last-child { margin-bottom: 0; }
+  .inv-app-row.is-pending { background: #fffdf5; border-color: #fde68a; }
+  .reg-banner {
+    padding: 11px 13px; border-radius: 10px; font-size: 12.5px; margin-bottom: 14px; line-height: 1.5;
+  }
+  .reg-banner.lvl-1 { background: #eef2ff; border: 1px solid rgba(79,70,229,.2); color: #3730a3; }
+  .reg-banner.lvl-2 { background: #ecfdf5; border: 1px solid rgba(16,185,129,.22); color: #065f46; }
+  .reg-email-row { display: flex; align-items: center; gap: 6px; }
+  .reg-email-row input { flex: 1; min-width: 110px; }
+  .reg-email-row select { flex: 1.1; min-width: 140px; }
+
   /* Domain Table Row */
   .dom-row { cursor: pointer; transition: background .12s; }
   .dom-row:hover { background: #f8faff; }
@@ -609,11 +644,97 @@
         </div>
       </label>
       <button class="btn-primary" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doLogin()">登 录</button>
+      <div style="margin-top:16px;text-align:center;font-size:13px;">
+        <a href="#/register" style="color:var(--primary);text-decoration:none;font-weight:500;">使用邀请码注册邮箱 →</a>
+      </div>
     </div>
     <div id="login-step-2" class="hidden">
       <div class="muted" style="margin-bottom:12px;">账号已开启二次验证，请输入验证器里的 6 位动态码：</div>
       <label class="field"><span>2FA 验证码</span><input id="lg-code" maxlength="8" placeholder="6 位数字" onkeydown="if(event.key==='Enter')doLogin2FA()" /></label>
       <button class="btn-primary" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doLogin2FA()">确认验证</button>
+    </div>
+  </div>
+</div>
+
+<!-- 2B. PUBLIC REGISTER VIEW (INVITE CODE) -->
+<div id="view-register" class="auth-wrap hidden">
+  <div class="auth-card" style="max-width:480px;">
+    <div class="brand"><span class="brand-emblem">📮</span><span>注册邮箱</span></div>
+    <div class="subtitle">输入邀请码申请或开通独立邮箱账号</div>
+
+    <div id="reg-step-1">
+      <label class="field">
+        <span>邀请码</span>
+        <input id="reg-code" placeholder="请输入邀请码，如 ABCD-1234" style="text-transform:uppercase;letter-spacing:.05em;" onkeydown="if(event.key==='Enter')doCheckInvite()" />
+      </label>
+      <button class="btn-primary" id="btn-check-inv" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doCheckInvite()">验证邀请码 →</button>
+      <div style="margin-top:16px;text-align:center;font-size:13px;">
+        <a href="#/login" style="color:var(--muted);text-decoration:none;">← 返回登录</a>
+      </div>
+    </div>
+
+    <div id="reg-step-2" class="hidden">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+        <span style="font-size:12.5px;color:var(--muted);">邀请码：<code id="reg-code-badge" style="font-weight:700;color:var(--primary);"></code></span>
+        <button type="button" class="btn-ghost btn-sm" onclick="resetRegisterStep()">更换邀请码</button>
+      </div>
+      <div id="reg-level-banner" class="reg-banner lvl-1"></div>
+
+      <label class="field">
+        <span>期望邮箱地址</span>
+        <div class="reg-email-row">
+          <input id="reg-local" placeholder="邮箱前缀，如 alice" />
+          <span style="font-weight:700;color:var(--muted);">@</span>
+          <select id="reg-domain"></select>
+        </div>
+      </label>
+
+      <label class="field">
+        <span>设置登录密码（至少 6 位）</span>
+        <div class="pw-wrap">
+          <input id="reg-pass" type="password" placeholder="用于网页邮箱与客户端登录" />
+          <button type="button" class="pw-eye" onclick="togglePwVis('reg-pass', this)" title="显示/隐藏密码">👁</button>
+        </div>
+      </label>
+
+      <label class="field">
+        <span>显示名称（可选）</span>
+        <input id="reg-name" placeholder="例如 Alice" />
+      </label>
+
+      <label class="field">
+        <span id="reg-contact-label">联系邮箱</span>
+        <div class="row-inline" style="gap:8px;">
+          <input id="reg-contact" type="email" placeholder="例如 your@qq.com" style="flex:1;" />
+          <button type="button" id="btn-send-reg-code" class="btn-sm hidden" onclick="doSendRegCode()">📨 发送验证码</button>
+        </div>
+      </label>
+
+      <div id="reg-vcode-wrap" class="hidden">
+        <label class="field">
+          <span>6 位邮箱验证码</span>
+          <input id="reg-vcode" maxlength="8" placeholder="请输入联系邮箱收到的 6 位数字验证码" />
+        </label>
+      </div>
+
+      <div id="reg-reason-wrap">
+        <label class="field">
+          <span>申请备注（可选）</span>
+          <input id="reg-reason" placeholder="简单说明用途或称呼，方便管理员审核" />
+        </label>
+      </div>
+
+      <button class="btn-primary" id="btn-submit-reg" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doSubmitRegister()">提交申请</button>
+      <div style="margin-top:14px;text-align:center;font-size:13px;">
+        <a href="#/login" style="color:var(--muted);text-decoration:none;">← 返回登录</a>
+      </div>
+    </div>
+
+    <div id="reg-step-done" class="hidden" style="text-align:center;padding:12px 0;">
+      <div style="font-size:40px;margin-bottom:10px;">✅</div>
+      <h3 style="margin:0 0 8px;">注册申请已提交</h3>
+      <div id="reg-done-msg" class="muted" style="margin-bottom:20px;line-height:1.7;"></div>
+      <a class="btn-link btn-primary" href="#/login" style="width:100%;padding:10px;">返回登录页面</a>
     </div>
   </div>
 </div>
@@ -630,6 +751,9 @@
       <span>📬 网页邮箱</span><span id="nav-unread" class="nav-badge hidden">0</span>
     </a>
     <a class="nav-item admin-only" data-tab="domains" href="#/domains"><span>🌐 域名管理</span></a>
+    <a class="nav-item admin-only" data-tab="invites" href="#/invites">
+      <span>🎟️ 邀请码与注册</span><span id="nav-pending-apps" class="nav-badge hidden">0</span>
+    </a>
     <a class="nav-item admin-only" data-tab="cloudflare" href="#/cloudflare"><span>☁️ Cloudflare 与体检</span></a>
     <a class="nav-item admin-only" data-tab="security" href="#/security"><span>⚙️ 设置与安全</span></a>
     <a class="nav-item mailbox-only hidden" data-tab="account" href="#/account"><span>🔐 我的账号与客户端</span></a>
@@ -832,6 +956,30 @@
       </div>
     </section>
 
+    <!-- TAB 2C: INVITES & REGISTRATION (ADMIN ONLY, ARCHIVE ONLY / NEVER DELETE) -->
+    <section id="tab-invites" class="page-wrap hidden">
+      <div class="page-head">
+        <div class="row-inline" style="gap:8px;">
+          <button class="menu-toggle-btn" onclick="toggleMobileSidebar()" aria-label="打开菜单">☰</button>
+          <h1>🎟️ 邀请码与注册</h1>
+        </div>
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap;">
+          <div class="pill-group" id="inv-filter-group">
+            <div class="pill active" data-invflt="active" onclick="setInviteFilter('active')">启用中</div>
+            <div class="pill" data-invflt="pending" onclick="setInviteFilter('pending')">待审核</div>
+            <div class="pill" data-invflt="archived" onclick="setInviteFilter('archived')">已归档</div>
+            <div class="pill" data-invflt="all" onclick="setInviteFilter('all')">全部</div>
+          </div>
+          <button onclick="loadInvitesTab()">🔄 刷新</button>
+          <button class="btn-primary" onclick="openCreateInviteModal()">➕ 生成邀请码</button>
+        </div>
+      </div>
+      <div class="muted" style="margin-bottom:14px;">
+        <strong>一级邀请码</strong>：用户申请后挂载在对应邀请码下方，由您点击同意开通；<strong>二级邀请码</strong>：系统自动向用户联系邮箱发验证码，验证通过自动开通。所有邀请码仅支持<strong>归档</strong>，不可删除，历史申请永久留档。
+      </div>
+      <div id="invites-list"></div>
+    </section>
+
     <!-- TAB 3: CLOUDFLARE & HEALTH -->
     <section id="tab-cloudflare" class="page-wrap hidden">
       <div class="page-head">
@@ -974,6 +1122,45 @@
       </div>
     </section>
   </main>
+</div>
+
+<!-- MODAL: CREATE INVITE CODE -->
+<div id="create-invite-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('create-invite-modal')">
+  <div class="modal modal-sm">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <h3 style="margin:0;">🎟️ 生成邀请码</h3>
+      <button class="btn-sm" onclick="closeModal('create-invite-modal')">✕</button>
+    </div>
+    <label class="field">
+      <span>邀请码级别</span>
+      <select id="ci-level">
+        <option value="1">1️⃣ 一级邀请码（提交申请 → 管理员审核同意）</option>
+        <option value="2">2️⃣ 二级邀请码（自动发邮箱验证码 → 验证即开通）</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>允许注册的域名</span>
+      <select id="ci-domain"></select>
+    </label>
+    <div class="grid-2">
+      <label class="field">
+        <span>最大使用次数（0 = 不限）</span>
+        <input id="ci-max" type="number" min="0" value="5" />
+      </label>
+      <label class="field">
+        <span>自定义邀请码（留空自动生成）</span>
+        <input id="ci-custom" placeholder="可选，如 VIP2026" style="text-transform:uppercase;" />
+      </label>
+    </div>
+    <label class="field">
+      <span>备注（方便区分发放对象）</span>
+      <input id="ci-note" placeholder="例如：发给朋友 / 开放测试批次" />
+    </label>
+    <div class="row-inline" style="justify-content:flex-end;">
+      <button onclick="closeModal('create-invite-modal')">取消</button>
+      <button class="btn-primary" id="btn-create-invite" onclick="doCreateInvite()">生成邀请码</button>
+    </div>
+  </div>
 </div>
 
 <!-- MODAL: ADD DOMAIN -->
@@ -1167,16 +1354,43 @@ function avatarInitial(seed) {
 }
 
 /* ---------- Boot & Auth ---------- */
+function applyUnauthRouteFromHash() {
+  const raw = (location.hash || '').replace(/^#\/?/, '');
+  const [pathPart, qs] = raw.split('?');
+  const isReg = pathPart === 'register';
+  document.getElementById('view-login').classList.toggle('hidden', isReg);
+  document.getElementById('view-register').classList.toggle('hidden', !isReg);
+  if (isReg) {
+    const sp = new URLSearchParams(qs || '');
+    const presetCode = (sp.get('code') || '').trim();
+    if (presetCode) {
+      document.getElementById('reg-code').value = presetCode;
+      if (!S.regInvite || S.regInvite.code.toUpperCase() !== presetCode.toUpperCase()) {
+        doCheckInvite();
+      }
+    }
+  }
+}
+
 async function boot() {
   try {
+    if (!window._wmHashBound) {
+      window._wmHashBound = true;
+      window.addEventListener('hashchange', () => {
+        if (S.status && S.status.authenticated) applyRouteFromHash();
+        else if (S.status && S.status.initialized) applyUnauthRouteFromHash();
+      });
+    }
     S.status = await api('/api/status');
-    ['view-setup','view-login','view-app'].forEach(id => document.getElementById(id).classList.add('hidden'));
+    ['view-setup','view-login','view-register','view-app'].forEach(id => document.getElementById(id).classList.add('hidden'));
     if (!S.status.initialized) document.getElementById('view-setup').classList.remove('hidden');
     else if (!S.status.authenticated) {
-      document.getElementById('view-login').classList.remove('hidden');
       if (S.status.pending_2fa) {
+        document.getElementById('view-login').classList.remove('hidden');
         document.getElementById('login-step-1').classList.add('hidden');
         document.getElementById('login-step-2').classList.remove('hidden');
+      } else {
+        applyUnauthRouteFromHash();
       }
     } else await enterApp();
   } catch (e) { toast(e.message, 'err'); }
@@ -1214,11 +1428,13 @@ async function enterApp() {
   S.status = await api('/api/status');
   document.getElementById('view-setup').classList.add('hidden');
   document.getElementById('view-login').classList.add('hidden');
+  document.getElementById('view-register').classList.add('hidden');
   document.getElementById('view-app').classList.remove('hidden');
 
   const admin = isAdminUser();
   document.querySelectorAll('.sidebar .admin-only').forEach(el => el.classList.toggle('hidden', !admin));
   document.querySelectorAll('.sidebar .mailbox-only').forEach(el => el.classList.toggle('hidden', admin));
+  updatePendingBadge(S.status.pending_applications || 0);
 
   const displayUser = S.status.username || 'admin';
   document.getElementById('sb-user').textContent = displayUser;
@@ -1284,6 +1500,7 @@ async function refreshCoreData() {
   ]);
   S.domains = dRes.domains || []; S.mailboxes = mRes.mailboxes || [];
   S.recentSenders = rRes.senders || []; S.certs = tRes.certificates || [];
+  updatePendingBadge(S.status.pending_applications || 0);
 
   if (S.activeDomain !== 'all' && !S.domains.some(d => d.domain === S.activeDomain)) {
     S.activeDomain = 'all';
@@ -1331,7 +1548,7 @@ function activateTabChrome(tab) {
   setMobileReading(false);
   document.getElementById('main-area').classList.toggle('wm-mode', tab === 'webmail');
   document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.tab === tab));
-  ['webmail','domains','cloudflare','security','account'].forEach(t => {
+  ['webmail','domains','invites','cloudflare','security','account'].forEach(t => {
     const el = document.getElementById('tab-' + t);
     if (el) el.classList.toggle('hidden', t !== tab);
   });
@@ -1388,6 +1605,12 @@ async function applyRouteFromHash() {
       S.selectedDomain = '';
       await renderDomainsList();
     }
+    return;
+  }
+
+  if (top === 'invites' && admin) {
+    activateTabChrome('invites');
+    loadInvitesTab();
     return;
   }
 
@@ -2429,6 +2652,307 @@ async function enable2FA() { try { await api('/api/setup/enable-2fa', { method: 
 async function disable2FA() { try { await api('/api/security/2fa/disable', { method: 'POST', body: JSON.stringify({ code: document.getElementById('sec-dis-code').value.trim() }) }); toast('2FA 已关闭'); await refreshCoreData(); loadSecurityTab(); } catch (e) { toast(e.message, 'err'); } }
 async function createApiToken() { try { const r = await api('/api/tokens', { method: 'POST', body: JSON.stringify({ name: document.getElementById('tok-name').value.trim() || 'default' }) }); document.getElementById('new-token-val').textContent = r.token; document.getElementById('new-token-banner').classList.remove('hidden'); document.getElementById('tok-name').value = ''; loadSecurityTab(); } catch (e) { toast(e.message, 'err'); } }
 async function delToken(id) { await api(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('已吊销'); loadSecurityTab(); }
+
+/* ---------- Invites & Public Registration ---------- */
+function updatePendingBadge(cnt) {
+  const el = document.getElementById('nav-pending-apps');
+  if (!el) return;
+  const n = Number(cnt || 0);
+  el.textContent = n;
+  el.classList.toggle('hidden', !isAdminUser() || n <= 0);
+}
+
+function resetRegisterStep() {
+  S.regInvite = null;
+  clearInterval(S.regCooldownTimer);
+  document.getElementById('reg-step-1').classList.remove('hidden');
+  document.getElementById('reg-step-2').classList.add('hidden');
+  document.getElementById('reg-step-done').classList.add('hidden');
+}
+
+async function doCheckInvite() {
+  const code = document.getElementById('reg-code').value.trim();
+  if (!code) return toast('请输入邀请码', 'err');
+  const btn = document.getElementById('btn-check-inv'); btn.disabled = true; btn.textContent = '验证中...';
+  try {
+    const r = await api('/api/public/invite/check', { method: 'POST', body: JSON.stringify({ code }) });
+    S.regInvite = r;
+    document.getElementById('reg-code-badge').textContent = r.code;
+    const sel = document.getElementById('reg-domain');
+    sel.innerHTML = (r.domains || []).map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
+
+    const banner = document.getElementById('reg-level-banner');
+    const isL2 = Number(r.level) === 2;
+    banner.className = `reg-banner ${isL2 ? 'lvl-2' : 'lvl-1'}`;
+    banner.innerHTML = isL2
+      ? `<strong>⚡ 二级邀请码</strong> · 填写您的联系邮箱并接收 6 位验证码，验证通过后自动开通邮箱并直接登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`
+      : `<strong>📋 一级邀请码</strong> · 提交注册申请后，等待管理员在后台同意即可使用您设置的邮箱和密码登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`;
+
+    document.getElementById('reg-contact-label').textContent = isL2 ? '联系邮箱（必填，用于接收 6 位验证码）' : '联系邮箱（可选，审核通过后接收通知邮件）';
+    document.getElementById('btn-send-reg-code').classList.toggle('hidden', !isL2);
+    document.getElementById('reg-vcode-wrap').classList.toggle('hidden', !isL2);
+    document.getElementById('reg-reason-wrap').classList.toggle('hidden', isL2);
+    document.getElementById('btn-submit-reg').textContent = isL2 ? '⚡ 验证并开通邮箱' : '📤 提交注册申请';
+
+    document.getElementById('reg-step-1').classList.add('hidden');
+    document.getElementById('reg-step-done').classList.add('hidden');
+    document.getElementById('reg-step-2').classList.remove('hidden');
+    document.getElementById('reg-local').focus();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = '验证邀请码 →'; }
+}
+
+async function doSendRegCode() {
+  if (!S.regInvite) return;
+  const localpart = document.getElementById('reg-local').value.trim();
+  const domain = document.getElementById('reg-domain').value;
+  const contact_email = document.getElementById('reg-contact').value.trim();
+  if (!localpart) return toast('请先填写期望邮箱前缀', 'err');
+  if (!contact_email) return toast('请先填写接收验证码的联系邮箱', 'err');
+
+  const btn = document.getElementById('btn-send-reg-code');
+  btn.disabled = true; btn.textContent = '发送中...';
+  try {
+    await api('/api/public/register/send-code', {
+      method: 'POST',
+      body: JSON.stringify({ code: S.regInvite.code, localpart, domain, contact_email }),
+    });
+    toast(`验证码已发送至 ${contact_email}，10 分钟内有效`);
+    let sec = 60;
+    clearInterval(S.regCooldownTimer);
+    btn.textContent = `${sec}s 后重发`;
+    S.regCooldownTimer = setInterval(() => {
+      sec -= 1;
+      if (sec <= 0) {
+        clearInterval(S.regCooldownTimer);
+        btn.disabled = false;
+        btn.textContent = '📨 重新发送';
+      } else {
+        btn.textContent = `${sec}s 后重发`;
+      }
+    }, 1000);
+    document.getElementById('reg-vcode').focus();
+  } catch (e) {
+    toast(e.message, 'err');
+    btn.disabled = false;
+    btn.textContent = '📨 发送验证码';
+  }
+}
+
+async function doSubmitRegister() {
+  if (!S.regInvite) return;
+  const isL2 = Number(S.regInvite.level) === 2;
+  const payload = {
+    code: S.regInvite.code,
+    localpart: document.getElementById('reg-local').value.trim(),
+    domain: document.getElementById('reg-domain').value,
+    password: document.getElementById('reg-pass').value,
+    display_name: document.getElementById('reg-name').value.trim(),
+    contact_email: document.getElementById('reg-contact').value.trim(),
+    reason: document.getElementById('reg-reason').value.trim(),
+    verify_code: document.getElementById('reg-vcode').value.trim(),
+  };
+  const btn = document.getElementById('btn-submit-reg');
+  btn.disabled = true; btn.textContent = isL2 ? '正在验证并开通...' : '正在提交...';
+  try {
+    const r = await api('/api/public/register/submit', { method: 'POST', body: JSON.stringify(payload) });
+    if (r.mode === 'auto_approved') {
+      toast(`邮箱 ${r.email} 已开通，正在进入您的邮箱...`);
+      location.hash = '#/webmail';
+      await enterApp();
+    } else {
+      document.getElementById('reg-step-2').classList.add('hidden');
+      document.getElementById('reg-done-msg').innerHTML = `您申请的邮箱 <code>${esc(r.desired_email)}</code> 已挂入邀请码等待管理员审核。<br/>审核通过后，请直接使用该邮箱地址和您刚设置的密码登录。`;
+      document.getElementById('reg-step-done').classList.remove('hidden');
+      toast('注册申请已提交');
+    }
+  } catch (e) { toast(e.message, 'err'); }
+  finally {
+    btn.disabled = false;
+    btn.textContent = isL2 ? '⚡ 验证并开通邮箱' : '📤 提交注册申请';
+  }
+}
+
+S.invites = [];
+S.inviteFilter = 'active';
+
+function setInviteFilter(flt) {
+  S.inviteFilter = flt;
+  document.querySelectorAll('#inv-filter-group .pill').forEach(el => el.classList.toggle('active', el.dataset.invflt === flt));
+  renderInvitesList();
+}
+
+async function loadInvitesTab() {
+  const box = document.getElementById('invites-list');
+  box.innerHTML = '<div class="card muted">加载邀请码与申请记录中...</div>';
+  try {
+    const res = await api('/api/invites');
+    S.invites = res.invites || [];
+    updatePendingBadge(res.pending_count || 0);
+    renderInvitesList();
+  } catch (e) { box.innerHTML = `<div class="card" style="color:var(--danger);">${esc(e.message)}</div>`; }
+}
+
+function fmtEpoch(ts) {
+  if (!ts) return '';
+  try { return new Date(ts * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+  catch { return ''; }
+}
+
+function copyInviteLink(code) {
+  const url = `${location.origin}/#/register?code=${encodeURIComponent(code)}`;
+  copyText(url);
+}
+
+function renderInvitesList() {
+  const box = document.getElementById('invites-list');
+  let list = S.invites || [];
+  if (S.inviteFilter === 'active') list = list.filter(x => !x.archived);
+  else if (S.inviteFilter === 'archived') list = list.filter(x => Boolean(x.archived));
+  else if (S.inviteFilter === 'pending') list = list.filter(x => Number(x.pending_count || 0) > 0);
+
+  if (!list.length) {
+    box.innerHTML = `<div class="card" style="text-align:center;padding:38px 18px;color:var(--muted);">
+      <div style="font-size:30px;margin-bottom:8px;">🎟️</div>
+      <div style="margin-bottom:12px;">当前筛选下暂无邀请码</div>
+      ${S.inviteFilter === 'active' || S.inviteFilter === 'all' ? '<button class="btn-primary btn-sm" onclick="openCreateInviteModal()">➕ 生成第一个邀请码</button>' : ''}
+    </div>`;
+    return;
+  }
+
+  const appStatusBadge = (st) => {
+    if (st === 'pending') return '<span class="badge badge-warn">⏳ 待审核</span>';
+    if (st === 'approved') return '<span class="badge badge-ok">✅ 已同意开通</span>';
+    if (st === 'auto_approved') return '<span class="badge badge-ok">⚡ 验证码自动开通</span>';
+    if (st === 'rejected') return '<span class="badge badge-err">❌ 已拒绝</span>';
+    return `<span class="badge badge-gray">${esc(st)}</span>`;
+  };
+
+  box.innerHTML = list.map(inv => {
+    const isL2 = Number(inv.level) === 2;
+    const isArch = Boolean(inv.archived);
+    const maxTxt = inv.max_uses > 0 ? `${inv.used_count} / ${inv.max_uses}` : `${inv.used_count} / 不限`;
+    const apps = inv.applications || [];
+    const appsHtml = apps.length
+      ? apps.map(a => `<div class="inv-app-row ${a.status === 'pending' ? 'is-pending' : ''}">
+          <div style="min-width:0;flex:1;">
+            <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+              <code style="font-weight:700;">${esc(a.desired_email)}</code>
+              ${appStatusBadge(a.status)}
+              ${a.display_name ? `<span class="muted" style="font-size:12px;">昵称：${esc(a.display_name)}</span>` : ''}
+              <span class="muted" style="font-size:12px;">${esc(fmtEpoch(a.created_at))}</span>
+            </div>
+            <div class="muted" style="font-size:12.5px;line-height:1.6;">
+              ${a.contact_email ? `联系邮箱：<code>${esc(a.contact_email)}</code>` : '联系邮箱：未填写'}
+              ${a.reason ? ` · 申请备注：${esc(a.reason)}` : ''}
+              ${a.client_ip ? ` · IP：${esc(a.client_ip)}` : ''}
+              ${a.review_note ? `<div style="margin-top:2px;color:#475569;">处理备注：${esc(a.review_note)}</div>` : ''}
+            </div>
+          </div>
+          ${a.status === 'pending' ? `<div class="row-inline" style="gap:6px;flex-shrink:0;">
+            <button class="btn-success btn-sm" onclick="approveApplication('${esc(a.id)}','${esc(a.desired_email)}')">✅ 同意开通</button>
+            <button class="btn-danger btn-sm" onclick="rejectApplication('${esc(a.id)}','${esc(a.desired_email)}')">❌ 拒绝</button>
+          </div>` : ''}
+        </div>`).join('')
+      : '<div class="muted" style="font-size:12.5px;padding:4px 2px;">该邀请码下暂无申请或注册记录</div>';
+
+    return `<div class="inv-card ${isL2 ? 'lvl-2' : 'lvl-1'} ${isArch ? 'is-archived' : ''}">
+      <div class="inv-head">
+        <div class="row-inline" style="gap:8px;flex-wrap:wrap;">
+          <span class="inv-code-txt">${esc(inv.code)}</span>
+          ${isL2 ? '<span class="badge badge-ok">2️⃣ 二级 · 验证码自动过</span>' : '<span class="badge badge-blue">1️⃣ 一级 · 需管理员审核</span>'}
+          <span class="badge badge-gray">${inv.domain ? '@' + esc(inv.domain) : '全部域名'}</span>
+          <span class="badge badge-gray">已用 ${esc(maxTxt)}</span>
+          ${inv.pending_count > 0 ? `<span class="badge badge-warn">待审核 ${inv.pending_count}</span>` : ''}
+          ${isArch ? '<span class="badge badge-gray">📦 已归档</span>' : '<span class="badge badge-ok">启用中</span>'}
+          ${inv.note ? `<span class="muted" style="font-size:12.5px;">备注：${esc(inv.note)}</span>` : ''}
+        </div>
+        <div class="row-inline" style="gap:6px;">
+          <button class="btn-sm" onclick="copyText('${esc(inv.code)}')">📋 复制码</button>
+          ${!isArch ? `<button class="btn-sm" onclick="copyInviteLink('${esc(inv.code)}')">🔗 复制注册链接</button>` : ''}
+          <button class="btn-sm" onclick="toggleArchiveInvite('${esc(inv.id)}', ${!isArch})">${isArch ? '♻️ 取消归档' : '📦 归档'}</button>
+        </div>
+      </div>
+      <div class="inv-apps-wrap">
+        <div class="muted" style="font-size:12px;font-weight:600;margin-bottom:8px;">挂载的申请与注册记录（共 ${apps.length} 条）</div>
+        ${appsHtml}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function openCreateInviteModal() {
+  document.getElementById('ci-level').value = '1';
+  const sel = document.getElementById('ci-domain');
+  sel.innerHTML = '<option value="">全部已托管域名</option>' +
+    S.domains.map(d => `<option value="${esc(d.domain)}">${esc(d.domain)}</option>`).join('');
+  document.getElementById('ci-max').value = '5';
+  document.getElementById('ci-custom').value = '';
+  document.getElementById('ci-note').value = '';
+  document.getElementById('create-invite-modal').classList.remove('hidden');
+}
+
+async function doCreateInvite() {
+  const btn = document.getElementById('btn-create-invite'); btn.disabled = true; btn.textContent = '生成中...';
+  try {
+    const r = await api('/api/invites', {
+      method: 'POST',
+      body: JSON.stringify({
+        level: Number(document.getElementById('ci-level').value),
+        domain: document.getElementById('ci-domain').value,
+        max_uses: Number(document.getElementById('ci-max').value || 0),
+        custom_code: document.getElementById('ci-custom').value.trim(),
+        note: document.getElementById('ci-note').value.trim(),
+      }),
+    });
+    toast(`邀请码 ${r.invite.code} 已生成`);
+    closeModal('create-invite-modal');
+    await loadInvitesTab();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { btn.disabled = false; btn.textContent = '生成邀请码'; }
+}
+
+async function toggleArchiveInvite(invId, archive) {
+  const msg = archive
+    ? '确认归档此邀请码？归档后无法再用于新注册，但邀请码与下方所有申请记录会永久保留。'
+    : '确认取消归档并重新启用此邀请码？';
+  if (!confirm(msg)) return;
+  try {
+    await api(`/api/invites/${encodeURIComponent(invId)}/archive`, {
+      method: 'PATCH',
+      body: JSON.stringify({ archived: Boolean(archive) }),
+    });
+    toast(archive ? '邀请码已归档' : '邀请码已恢复启用');
+    await loadInvitesTab();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function approveApplication(appId, emailAddr) {
+  if (!confirm(`确认同意申请并立即开通普通邮箱 ${emailAddr}？`)) return;
+  try {
+    await api(`/api/invites/applications/${encodeURIComponent(appId)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ review_note: '' }),
+    });
+    toast(`已同意并开通邮箱 ${emailAddr}`);
+    await refreshCoreData();
+    await loadInvitesTab();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function rejectApplication(appId, emailAddr) {
+  const reason = prompt(`拒绝 ${emailAddr} 的申请（可留空拒绝理由）：`, '');
+  if (reason === null) return;
+  try {
+    await api(`/api/invites/applications/${encodeURIComponent(appId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ review_note: reason.trim() }),
+    });
+    toast(`已拒绝 ${emailAddr} 的申请`);
+    await refreshCoreData();
+    await loadInvitesTab();
+  } catch (e) { toast(e.message, 'err'); }
+}
 
 boot();
 </script>

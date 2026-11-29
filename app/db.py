@@ -137,6 +137,51 @@ def init_db() -> None:
             prefix TEXT NOT NULL,
             created_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS invite_codes (
+            id TEXT PRIMARY KEY,
+            code TEXT UNIQUE NOT NULL,
+            level INTEGER NOT NULL DEFAULT 1,
+            domain TEXT NOT NULL DEFAULT '',
+            max_uses INTEGER NOT NULL DEFAULT 0,
+            used_count INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            archived INTEGER NOT NULL DEFAULT 0,
+            archived_at INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS registration_applications (
+            id TEXT PRIMARY KEY,
+            invite_id TEXT NOT NULL,
+            invite_code TEXT NOT NULL,
+            invite_level INTEGER NOT NULL DEFAULT 1,
+            desired_email TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            password_enc TEXT NOT NULL,
+            contact_email TEXT NOT NULL DEFAULT '',
+            reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            review_note TEXT NOT NULL DEFAULT '',
+            reviewed_by TEXT NOT NULL DEFAULT '',
+            reviewed_at INTEGER NOT NULL DEFAULT 0,
+            client_ip TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS reg_verify_codes (
+            id TEXT PRIMARY KEY,
+            invite_id TEXT NOT NULL,
+            contact_email TEXT NOT NULL,
+            desired_email TEXT NOT NULL,
+            code TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            used INTEGER NOT NULL DEFAULT 0,
+            expires_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
         """
     )
     # Safe schema migration for existing DBs

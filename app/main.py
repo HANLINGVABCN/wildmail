@@ -20,6 +20,7 @@ from pydantic import BaseModel
 import cloudflare_dns as cfdns
 import db
 from ai_api import build_ai_router
+from invites import build_invite_router, count_pending_applications
 from stalwart import STALWART_URL, StalwartClient, StalwartError
 
 
@@ -85,6 +86,9 @@ def _require_admin(sess: dict = Depends(_require_session)) -> dict:
     if (sess.get("role") or "admin").strip().lower() != "admin":
         raise HTTPException(status_code=403, detail="仅管理员可访问此功能")
     return sess
+
+
+app.include_router(build_invite_router(stalwart, _require_admin))
 
 
 def _require_api_token(authorization: Optional[str] = Header(default=None)) -> dict:
@@ -297,6 +301,7 @@ async def get_status(wildmail_session: Optional[str] = Cookie(default=None)) -> 
         "panel_admin_username": admin_user,
         "domain_count": len(domains),
         "mail_hostname": primary_host,
+        "pending_applications": count_pending_applications(),
     }
 
 
