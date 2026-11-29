@@ -88,6 +88,8 @@ def init_db() -> None:
             token TEXT PRIMARY KEY,
             username TEXT NOT NULL,
             pending_2fa INTEGER NOT NULL DEFAULT 0,
+            role TEXT NOT NULL DEFAULT 'admin',
+            mailbox_email TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL
         );
@@ -137,6 +139,12 @@ def init_db() -> None:
         );
         """
     )
+    # Safe schema migration for existing DBs
+    sess_cols = {r["name"] for r in cur.execute("PRAGMA table_info(sessions)").fetchall()}
+    if "role" not in sess_cols:
+        cur.execute("ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'")
+    if "mailbox_email" not in sess_cols:
+        cur.execute("ALTER TABLE sessions ADD COLUMN mailbox_email TEXT NOT NULL DEFAULT ''")
     conn.commit()
     conn.close()
 
@@ -177,13 +185,19 @@ def set_secret_setting(key: str, value: str) -> None:
     set_setting(key, encrypt_str(value) if value else "")
 
 
-def create_session(username: str, pending_2fa: bool = False, ttl_seconds: int = 86400 * 7) -> str:
+def create_session(
+    username: str,
+    pending_2fa: bool = False,
+    ttl_seconds: int = 86400 * 7,
+    role: str = "admin",
+    mailbox_email: str = "",
+) -> str:
     token = secrets.token_urlsafe(32)
     now = int(time.time())
     conn = get_conn()
     conn.execute(
-        "INSERT INTO sessions (token, username, pending_2fa, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
-        (token, username, 1 if pending_2fa else 0, now, now + ttl_seconds),
+        "INSERT INTO sessions (token, username, pending_2fa, role, mailbox_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (token, username, 1 if pending_2fa else 0, role, mailbox_email.strip().lower(), now, now + ttl_seconds),
     )
     conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
     conn.commit()
@@ -211,6 +225,16 @@ def promote_session(token: str) -> None:
 def delete_session(token: str) -> None:
     conn = get_conn()
     conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+    conn.commit()
+    conn.close()
+
+
+def delete_sessions_for_mailbox(email_addr: str) -> None:
+    addr = email_addr.strip().lower()
+    if not addr:
+        return
+    conn = get_conn()
+    conn.execute("DELETE FROM sessions WHERE LOWER(mailbox_email) = ?", (addr,))
     conn.commit()
     conn.close()
 

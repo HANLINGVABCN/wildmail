@@ -60,7 +60,7 @@ def _make_qr_data_url(uri: str) -> str:
     return f"data:image/png;base64,{b64}"
 
 
-def _require_admin(wildmail_session: Optional[str] = Cookie(default=None)) -> dict:
+def _require_session(wildmail_session: Optional[str] = Cookie(default=None)) -> dict:
     if not db.get_setting("admin_username"):
         raise HTTPException(status_code=403, detail="系统尚未初始化")
     sess = db.get_session(wildmail_session or "")
@@ -68,6 +68,22 @@ def _require_admin(wildmail_session: Optional[str] = Cookie(default=None)) -> di
         raise HTTPException(status_code=401, detail="请先登录")
     if sess["pending_2fa"]:
         raise HTTPException(status_code=401, detail="请完成二次验证 (2FA)")
+    mb_email = (sess.get("mailbox_email") or "").strip().lower()
+    role = (sess.get("role") or "admin").strip().lower()
+    if mb_email:
+        mb = _get_mailbox(mb_email)
+        if not mb:
+            db.delete_session(sess["token"])
+            raise HTTPException(status_code=401, detail="该邮箱账号已不存在，请重新登录")
+        if role == "admin" and not mb.get("is_admin"):
+            db.delete_session(sess["token"])
+            raise HTTPException(status_code=401, detail="该邮箱的管理权限已被取消，请重新登录")
+    return sess
+
+
+def _require_admin(sess: dict = Depends(_require_session)) -> dict:
+    if (sess.get("role") or "admin").strip().lower() != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可访问此功能")
     return sess
 
 
@@ -212,6 +228,46 @@ async def get_status(wildmail_session: Optional[str] = Cookie(default=None)) -> 
     admin_user = db.get_setting("admin_username", "")
     totp_enabled = bool(db.get_setting("totp_enabled", False))
     sess = db.get_session(wildmail_session or "") if admin_user else None
+
+    if sess and sess.get("mailbox_email"):
+        mb_chk = _get_mailbox(sess["mailbox_email"])
+        if not mb_chk or ((sess.get("role") or "admin") == "admin" and not mb_chk.get("is_admin")):
+            db.delete_session(sess["token"])
+            sess = None
+
+    authenticated = bool(sess and not sess["pending_2fa"])
+    role = (sess.get("role") or "admin") if authenticated else ""
+    mb_email = (sess.get("mailbox_email") or "") if authenticated else ""
+
+    if not authenticated:
+        return {
+            "initialized": bool(admin_user),
+            "authenticated": False,
+            "pending_2fa": bool(sess and sess["pending_2fa"]),
+            "role": "",
+            "mailbox_email": "",
+            "login_type": "",
+            "username": "",
+        }
+
+    if role == "mailbox":
+        mb = _get_mailbox(mb_email)
+        dom_row = _get_domain(mb["domain"]) if mb else None
+        return {
+            "initialized": True,
+            "stalwart_bootstrapped": True,
+            "authenticated": True,
+            "pending_2fa": False,
+            "totp_enabled": False,
+            "role": "mailbox",
+            "login_type": "mailbox",
+            "mailbox_email": mb["email"] if mb else mb_email,
+            "mailbox_domain": mb["domain"] if mb else "",
+            "display_name": mb["display_name"] if mb else "",
+            "username": mb["email"] if mb else mb_email,
+            "mail_hostname": dom_row["mail_hostname"] if dom_row else "",
+        }
+
     bootstrapped = await stalwart.is_bootstrapped()
     domains = _get_all_domains()
     primary_host = domains[0]["mail_hostname"] if domains else db.get_setting("mail_hostname", "")
@@ -229,12 +285,16 @@ async def get_status(wildmail_session: Optional[str] = Cookie(default=None)) -> 
     return {
         "initialized": bool(admin_user),
         "stalwart_bootstrapped": bootstrapped,
-        "authenticated": bool(sess and not sess["pending_2fa"]),
-        "pending_2fa": bool(sess and sess["pending_2fa"]),
+        "authenticated": True,
+        "pending_2fa": False,
         "totp_enabled": totp_enabled,
         "cf_configured": cf_ok,
         "tls_count": tls_count,
-        "username": admin_user,
+        "role": "admin",
+        "login_type": "admin_mailbox" if mb_email else "panel_admin",
+        "mailbox_email": mb_email,
+        "username": mb_email or admin_user,
+        "panel_admin_username": admin_user,
         "domain_count": len(domains),
         "mail_hostname": primary_host,
     }
@@ -366,15 +426,35 @@ class LoginReq(BaseModel):
 
 @app.post("/api/auth/login")
 async def login(req: LoginReq, response: Response) -> dict[str, Any]:
+    ident = req.username.strip()
     stored_user = db.get_setting("admin_username", "")
     stored_hash = db.get_setting("admin_password_hash", "")
-    if not stored_user or req.username.strip() != stored_user or not db.verify_password(req.password, stored_hash):
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    totp_enabled = bool(db.get_setting("totp_enabled", False))
-    token = db.create_session(stored_user, pending_2fa=totp_enabled)
-    response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
-    return {"ok": True, "pending_2fa": totp_enabled}
+    # 1. Panel super-admin login
+    if stored_user and ident == stored_user and db.verify_password(req.password, stored_hash):
+        totp_enabled = bool(db.get_setting("totp_enabled", False))
+        token = db.create_session(stored_user, pending_2fa=totp_enabled, role="admin", mailbox_email="")
+        response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+        return {"ok": True, "pending_2fa": totp_enabled, "role": "admin", "login_type": "panel_admin"}
+
+    # 2. Domain mailbox login (designated admin mailbox -> full panel; ordinary mailbox -> isolated personal webmail)
+    mb = _get_mailbox(ident.lower()) if "@" in ident else None
+    if mb:
+        mb_pass = db.decrypt_str(mb["password_enc"])
+        if mb_pass and secrets.compare_digest(req.password, mb_pass):
+            is_admin_mb = bool(mb.get("is_admin"))
+            role = "admin" if is_admin_mb else "mailbox"
+            token = db.create_session(mb["email"], pending_2fa=False, role=role, mailbox_email=mb["email"])
+            response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+            return {
+                "ok": True,
+                "pending_2fa": False,
+                "role": role,
+                "mailbox_email": mb["email"],
+                "login_type": "admin_mailbox" if is_admin_mb else "mailbox",
+            }
+
+    raise HTTPException(status_code=401, detail="账号（或邮箱）或密码错误")
 
 
 @app.post("/api/auth/verify-2fa")
@@ -844,6 +924,7 @@ class CreateMailboxReq(BaseModel):
     domain: str
     password: str
     display_name: str = ""
+    is_admin: bool = False
     forward_enabled: bool = False
     forward_to: str = ""
     forward_keep_copy: bool = True
@@ -867,13 +948,13 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
             password=req.password,
             domain_id=dom_row["stalwart_domain_id"],
             display_name=req.display_name or lp,
-            is_admin=False,
+            is_admin=bool(req.is_admin),
         )
         conn = db.get_conn()
         conn.execute(
             """
             INSERT INTO mailboxes (email, domain, stalwart_account_id, display_name, password_enc, is_admin, forward_enabled, forward_to, forward_keep_copy, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 email_addr,
@@ -881,6 +962,7 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
                 acct_obj["id"],
                 req.display_name or lp,
                 db.encrypt_str(req.password),
+                1 if req.is_admin else 0,
                 1 if req.forward_enabled else 0,
                 req.forward_to.strip(),
                 1 if req.forward_keep_copy else 0,
@@ -899,6 +981,7 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
 class UpdateMailboxReq(BaseModel):
     password: Optional[str] = None
     display_name: Optional[str] = None
+    is_admin: Optional[bool] = None
     forward_enabled: Optional[bool] = None
     forward_to: Optional[str] = None
     forward_keep_copy: Optional[bool] = None
@@ -911,30 +994,36 @@ async def api_update_mailbox(email_addr: str, req: UpdateMailboxReq, sess: dict 
         raise HTTPException(status_code=404, detail="邮箱账号不存在")
     dom_row = _get_domain(mb["domain"])
     cur_pass = db.decrypt_str(mb["password_enc"])
-    new_pass = req.password.strip() if (req.password and len(req.password.strip()) >= 6) else cur_pass
+    pass_changed = bool(req.password and len(req.password.strip()) >= 6)
+    new_pass = req.password.strip() if pass_changed else cur_pass
     new_name = req.display_name if req.display_name is not None else mb["display_name"]
+    old_is_admin = int(mb.get("is_admin") or 0)
+    new_is_admin = (1 if req.is_admin else 0) if req.is_admin is not None else old_is_admin
     new_fwd_en = (1 if req.forward_enabled else 0) if req.forward_enabled is not None else mb["forward_enabled"]
     new_fwd_to = req.forward_to.strip() if req.forward_to is not None else mb["forward_to"]
     new_fwd_keep = (1 if req.forward_keep_copy else 0) if req.forward_keep_copy is not None else mb["forward_keep_copy"]
 
     try:
-        if req.password or req.display_name is not None:
+        if pass_changed or req.display_name is not None or req.is_admin is not None:
             await stalwart.ensure_user_account(
                 email_addr=mb["email"],
-                password=new_pass if req.password else "",
+                password=new_pass if pass_changed else "",
                 domain_id=dom_row["stalwart_domain_id"] if dom_row else "",
                 display_name=new_name,
-                is_admin=bool(mb["is_admin"]),
+                is_admin=bool(new_is_admin),
             )
-        await stalwart.set_user_forwarding(mb["email"], new_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep))
+        if req.forward_enabled is not None or req.forward_to is not None or req.forward_keep_copy is not None:
+            await stalwart.set_user_forwarding(mb["email"], new_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep))
         conn = db.get_conn()
         conn.execute(
-            "UPDATE mailboxes SET display_name = ?, password_enc = ?, forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
-            (new_name, db.encrypt_str(new_pass), new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
+            "UPDATE mailboxes SET display_name = ?, password_enc = ?, is_admin = ?, forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
+            (new_name, db.encrypt_str(new_pass), new_is_admin, new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
         )
         conn.commit()
         conn.close()
-        return {"ok": True}
+        if (old_is_admin != new_is_admin) or pass_changed:
+            db.delete_sessions_for_mailbox(mb["email"])
+        return {"ok": True, "is_admin": bool(new_is_admin)}
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -949,11 +1038,67 @@ async def api_delete_mailbox(email_addr: str, sess: dict = Depends(_require_admi
             await stalwart.delete_account(mb["stalwart_account_id"])
     except Exception:
         pass
+    db.delete_sessions_for_mailbox(mb["email"])
     conn = db.get_conn()
     conn.execute("DELETE FROM mailboxes WHERE email = ?", (mb["email"],))
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
+# ---------------- Self-Service Mailbox Account (for Ordinary Mailbox Users) ----------------
+
+@app.get("/api/mailbox/self")
+async def api_mailbox_self(sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    mb_email = (sess.get("mailbox_email") or "").strip().lower()
+    if not mb_email:
+        raise HTTPException(status_code=400, detail="当前登录为面板管理员账号")
+    mb = _get_mailbox(mb_email)
+    if not mb:
+        raise HTTPException(status_code=404, detail="邮箱账号不存在")
+    dom_row = _get_domain(mb["domain"])
+    return {
+        "email": mb["email"],
+        "domain": mb["domain"],
+        "display_name": mb["display_name"],
+        "is_admin": bool(mb.get("is_admin")),
+        "mail_hostname": dom_row["mail_hostname"] if dom_row else "",
+        "forward_enabled": bool(mb.get("forward_enabled")),
+        "forward_to": mb.get("forward_to") or "",
+        "forward_keep_copy": bool(mb.get("forward_keep_copy")),
+    }
+
+
+@app.post("/api/mailbox/self/password")
+async def api_mailbox_self_password(req: ChangePasswordReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    mb_email = (sess.get("mailbox_email") or "").strip().lower()
+    if not mb_email:
+        raise HTTPException(status_code=400, detail="请使用设置与安全页面修改管理员密码")
+    mb = _get_mailbox(mb_email)
+    if not mb:
+        raise HTTPException(status_code=404, detail="邮箱账号不存在")
+    cur_pass = db.decrypt_str(mb["password_enc"])
+    if not secrets.compare_digest(req.old_password, cur_pass):
+        raise HTTPException(status_code=400, detail="当前密码不正确")
+    new_pass = req.new_password.strip()
+    if len(new_pass) < 6:
+        raise HTTPException(status_code=400, detail="新密码至少需要 6 位")
+    dom_row = _get_domain(mb["domain"])
+    try:
+        await stalwart.ensure_user_account(
+            email_addr=mb["email"],
+            password=new_pass,
+            domain_id=dom_row["stalwart_domain_id"] if dom_row else "",
+            display_name=mb["display_name"],
+            is_admin=bool(mb.get("is_admin")),
+        )
+        conn = db.get_conn()
+        conn.execute("UPDATE mailboxes SET password_enc = ? WHERE email = ?", (db.encrypt_str(new_pass), mb["email"]))
+        conn.commit()
+        conn.close()
+        return {"ok": True}
+    except StalwartError as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # ---------------- Webmail (JMAP + Arbitrary Subdomain Send) ----------------
@@ -978,6 +1123,15 @@ def _get_all_mailboxes() -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _resolve_scoped_mailbox(sess: dict, mailbox_email: str = "") -> dict[str, Any]:
+    if (sess.get("role") or "admin").strip().lower() == "mailbox":
+        own = _get_mailbox((sess.get("mailbox_email") or "").strip().lower())
+        if not own:
+            raise HTTPException(status_code=401, detail="邮箱账号不存在，请重新登录")
+        return own
+    return _resolve_active_mailbox(mailbox_email)
+
+
 @app.get("/api/webmail/messages")
 async def webmail_list(
     domain: str = "",
@@ -987,24 +1141,31 @@ async def webmail_list(
     search: str = "",
     limit: int = 50,
     position: int = 0,
-    sess: dict = Depends(_require_admin),
+    sess: dict = Depends(_require_session),
 ) -> dict[str, Any]:
-    all_mbs = _get_all_mailboxes()
-    if not all_mbs:
-        raise HTTPException(status_code=400, detail="尚未创建任何邮箱，请先添加域名")
-
-    dom_scope = domain.strip().lower()
-    mb_filter = mailbox_email.strip().lower()
-
-    if mb_filter:
-        target_mbs = [m for m in all_mbs if m["email"].lower() == mb_filter]
-        if not target_mbs:
-            target_mbs = [all_mbs[0]]
-    elif dom_scope and dom_scope != "all":
-        target_mbs = [m for m in all_mbs if m["domain"].lower() == dom_scope]
+    is_mailbox_only = (sess.get("role") or "admin").strip().lower() == "mailbox"
+    if is_mailbox_only:
+        own_mb = _resolve_scoped_mailbox(sess)
+        all_mbs = [own_mb]
+        dom_scope = own_mb["domain"].lower()
+        target_mbs = [own_mb]
     else:
-        dom_scope = "all"
-        target_mbs = list(all_mbs)
+        all_mbs = _get_all_mailboxes()
+        if not all_mbs:
+            raise HTTPException(status_code=400, detail="尚未创建任何邮箱，请先添加域名")
+
+        dom_scope = domain.strip().lower()
+        mb_filter = mailbox_email.strip().lower()
+
+        if mb_filter:
+            target_mbs = [m for m in all_mbs if m["email"].lower() == mb_filter]
+            if not target_mbs:
+                target_mbs = [all_mbs[0]]
+        elif dom_scope and dom_scope != "all":
+            target_mbs = [m for m in all_mbs if m["domain"].lower() == dom_scope]
+        else:
+            dom_scope = "all"
+            target_mbs = list(all_mbs)
 
     effective_role = (folder_role or "").strip().lower()
     if not effective_role and not folder_id:
@@ -1038,10 +1199,13 @@ async def webmail_list(
 
     results = await asyncio.gather(*[_fetch_mb(mb) for mb in all_mbs])
 
-    # Compute per-domain inbox stats across all managed domains
+    # Compute per-domain inbox stats (restricted to own domain for mailbox-only users)
     domain_stats: dict[str, dict[str, int]] = {}
-    for d in _get_all_domains():
-        domain_stats[d["domain"].lower()] = {"unread": 0, "total": 0}
+    if not is_mailbox_only:
+        for d in _get_all_domains():
+            domain_stats[d["domain"].lower()] = {"unread": 0, "total": 0}
+    else:
+        domain_stats[target_mbs[0]["domain"].lower()] = {"unread": 0, "total": 0}
     all_unread = 0
     all_total = 0
 
@@ -1109,6 +1273,7 @@ async def webmail_list(
     return {
         "activeDomain": dom_scope or "all",
         "mailbox_email": target_mbs[0]["email"] if len(target_mbs) == 1 else "",
+        "mailbox_mode": is_mailbox_only,
         "activeFolderRole": resolved_role,
         "activeMailboxId": single_active_folder_id or resolved_role,
         "mailboxes": folders_out,
@@ -1124,9 +1289,9 @@ async def webmail_list(
 async def webmail_detail(
     msg_id: str,
     mailbox_email: str = "",
-    sess: dict = Depends(_require_admin),
+    sess: dict = Depends(_require_session),
 ) -> dict[str, Any]:
-    mb = _resolve_active_mailbox(mailbox_email)
+    mb = _resolve_scoped_mailbox(sess, mailbox_email)
     pwd = db.decrypt_str(mb["password_enc"])
     try:
         msg = await stalwart.get_message_detail(mb["email"], pwd, msg_id)
@@ -1147,8 +1312,8 @@ class MsgActionReq(BaseModel):
 
 
 @app.post("/api/webmail/messages/{msg_id}/action")
-async def webmail_action(msg_id: str, req: MsgActionReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
-    mb = _resolve_active_mailbox(req.mailbox_email)
+async def webmail_action(msg_id: str, req: MsgActionReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    mb = _resolve_scoped_mailbox(sess, req.mailbox_email)
     pwd = db.decrypt_str(mb["password_enc"])
     try:
         res = await stalwart.update_message(
@@ -1174,14 +1339,17 @@ class EmptyFolderReq(BaseModel):
 
 
 @app.post("/api/webmail/empty-folder")
-async def webmail_empty_folder(req: EmptyFolderReq, sess: dict = Depends(_require_admin)) -> dict[str, Any]:
-    all_mbs = _get_all_mailboxes()
-    if req.mailbox_email:
-        targets = [_resolve_active_mailbox(req.mailbox_email)]
-    elif req.domain and req.domain.lower() != "all":
-        targets = [m for m in all_mbs if m["domain"].lower() == req.domain.lower()]
+async def webmail_empty_folder(req: EmptyFolderReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    if (sess.get("role") or "admin").strip().lower() == "mailbox":
+        targets = [_resolve_scoped_mailbox(sess)]
     else:
-        targets = all_mbs
+        all_mbs = _get_all_mailboxes()
+        if req.mailbox_email:
+            targets = [_resolve_active_mailbox(req.mailbox_email)]
+        elif req.domain and req.domain.lower() != "all":
+            targets = [m for m in all_mbs if m["domain"].lower() == req.domain.lower()]
+        else:
+            targets = all_mbs
 
     deleted_total = 0
     try:
@@ -1216,9 +1384,9 @@ async def webmail_blob(
     mailbox_email: str = "",
     name: str = "attachment",
     type: str = "application/octet-stream",
-    sess: dict = Depends(_require_admin),
+    sess: dict = Depends(_require_session),
 ) -> Response:
-    mb = _resolve_active_mailbox(mailbox_email)
+    mb = _resolve_scoped_mailbox(sess, mailbox_email)
     pwd = db.decrypt_str(mb["password_enc"])
     try:
         content, ctype = await stalwart.download_blob(mb["email"], pwd, blob_id, name=name, content_type=type)
@@ -1232,7 +1400,9 @@ async def webmail_blob(
 
 
 @app.get("/api/webmail/recent-senders")
-async def webmail_recent_senders(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
+async def webmail_recent_senders(sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    if (sess.get("role") or "admin").strip().lower() == "mailbox":
+        return {"senders": [(sess.get("mailbox_email") or "").strip().lower()]}
     conn = db.get_conn()
     rows = conn.execute("SELECT address FROM recent_senders ORDER BY used_at DESC LIMIT 30").fetchall()
     conn.close()
@@ -1252,9 +1422,19 @@ async def webmail_send(
     references: str = Form(""),
     mailbox_email: str = Form(""),
     files: list[UploadFile] = File(default=[]),
-    sess: dict = Depends(_require_admin),
+    sess: dict = Depends(_require_session),
 ) -> dict[str, Any]:
-    mb = _find_auth_mailbox_for_from(from_addr, preferred_mailbox=mailbox_email)
+    is_mailbox_only = (sess.get("role") or "admin").strip().lower() == "mailbox"
+    _, pure_from = email.utils.parseaddr(from_addr)
+    if is_mailbox_only:
+        mb = _resolve_scoped_mailbox(sess)
+        if pure_from.lower() != mb["email"].lower():
+            raise HTTPException(status_code=403, detail=f"普通邮箱仅允许使用自己的地址 {mb['email']} 发信")
+        effective_from = mb["email"]
+    else:
+        mb = _find_auth_mailbox_for_from(from_addr, preferred_mailbox=mailbox_email)
+        effective_from = from_addr.strip()
+
     pwd = db.decrypt_str(mb["password_enc"])
     to_list = [x.strip() for x in re.split(r"[,;\n]+", to) if x.strip()]
     cc_list = [x.strip() for x in re.split(r"[,;\n]+", cc) if x.strip()]
@@ -1270,7 +1450,7 @@ async def webmail_send(
         res = await stalwart.send_mail_smtp_and_archive(
             auth_user=mb["email"],
             auth_password=pwd,
-            from_addr=from_addr.strip(),
+            from_addr=effective_from,
             to_addrs=to_list,
             subject=subject,
             body_text=body_text,
@@ -1281,8 +1461,8 @@ async def webmail_send(
             references=references.strip(),
             attachments=atts,
         )
-        _, pure_from = email.utils.parseaddr(from_addr)
-        db.record_recent_sender(pure_from)
+        if not is_mailbox_only:
+            db.record_recent_sender(pure_from)
         return res
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))
