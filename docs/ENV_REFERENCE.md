@@ -1,6 +1,6 @@
 # 完整环境变量与高级配置说明
 
-平时部署只需填写账号、密码和网页端口，以下全部参数都有内置默认值或自动生成逻辑，按需添加到 `docker-compose.yml` 的 `environment` 中即可。
+平时部署只需填写管理员账号、密码和网页端口，以下全部参数都有内置默认值或自动生成逻辑，按需添加到 `docker-compose.yml` 的 `environment` 中即可。
 
 ---
 
@@ -12,13 +12,14 @@
 | `WILDMAIL_ADMIN_PASS` | 网页管理面板管理员密码（至少 6 位） | 留空时首次打开网页进入初始化向导 |
 | `WILDMAIL_ADMIN_RESET` | 设为 `1` 或 `true` 时，强制用 `WILDMAIL_ADMIN_USER` / `WILDMAIL_ADMIN_PASS` 覆盖已有管理员账号和密码（重置生效后请删除该行） | 关闭（已有账号时不会覆盖） |
 | `WILDMAIL_DISABLE_2FA` | 设为 `1` 或 `true` 时，启动后强制关闭管理员 2FA 二次验证（验证器丢失救命用，生效后请删除该行） | 关闭 |
-| `WILDMAIL_SECRET_KEY` | 数据库敏感信息（Cloudflare 密钥、邮箱密码、2FA 密钥）加密主密钥；想在换机迁移时自行掌控密钥可手动填写任意长随机字符串 | 留空时程序自动随机生成并持久化保存在 `/data/.master.key` |
+| `WILDMAIL_ENABLE_DOCS` | 设为 `1` 或 `true` 时开启 FastAPI 交互式接口文档（`/docs`、`/redoc`、`/openapi.json`） | 关闭（默认返回 `404`，减少公网暴露面） |
+| `WILDMAIL_SECRET_KEY` | 数据库敏感信息（Cloudflare 密钥、邮箱密码、2FA 密钥）加密主密钥；想在换机迁移时自行掌控密钥可手动填写任意长随机字符串 | 留空时程序自动随机生成并持久化保存在 `/data/.master.key`（`0600` 权限） |
 | `PUBLIC_IP` | 手动指定服务器公网 IPv4（多 IP 服务器用来指定发信与 DNS 检测所用的 IP） | 留空时自动探测当前服务器公网 IPv4 |
-| `WILDMAIL_DATA_DIR` | 面板 SQLite 数据库与主密钥在容器内的存储目录 | `/data` |
+| `WILDMAIL_DATA_DIR` | 面板 SQLite 数据库（`0600` 权限）与主密钥在容器内的存储目录 | `/data` |
 | `STALWART_URL` | 面板连接内部 Stalwart 邮件引擎的 HTTP API 地址 | `http://stalwart:8080` |
 | `STALWART_SMTP_HOST` | 面板发信时连接的内部 Stalwart SMTP 主机名 | `stalwart` |
 | `STALWART_ADMIN_USER` | 面板连接内部 Stalwart 管理接口所用的内部账号 | `admin` |
-| `STALWART_ADMIN_PASS` | 面板连接内部 Stalwart 管理接口所用的内部密码（若修改，必须与 `stalwart` 容器的 `STALWART_RECOVERY_ADMIN` 冒号后面一致） | `wildmail-internal-admin-change-me` |
+| `STALWART_ADMIN_PASS` | 面板连接内部 Stalwart 管理接口所用的内部密码（**生产环境强烈建议改为随机强密码**，且必须与 `stalwart` 容器的 `STALWART_RECOVERY_ADMIN` 冒号后面一致） | `wildmail-internal-admin-change-me` |
 
 ---
 
@@ -26,11 +27,11 @@
 
 | 变量名 | 说明 | 默认值 |
 | --- | --- | --- |
-| `STALWART_RECOVERY_ADMIN` | 内部管理接口账号密码，格式为 `admin:<内部密码>`；仅在 Docker 私有内网 `wildmail-net` 中供 `wildmail` 面板调用，不对外暴露 | `admin:wildmail-internal-admin-change-me` |
+| `STALWART_RECOVERY_ADMIN` | 内部管理接口账号密码，格式为 `admin:<内部密码>`；仅在 Docker 私有内网 `wildmail-net` 中供 `wildmail` 面板调用，不对外暴露；**生产环境强烈建议改为强随机密码**，并同步设置 `wildmail` 容器的 `STALWART_ADMIN_PASS` | `admin:wildmail-internal-admin-change-me` |
 
 ---
 
-## 三、网页端口监听说明
+## 三、网页端口监听与 HTTPS 反向代理说明
 
 `docker-compose.yml` 中 `wildmail` 默认配置为：
 
@@ -39,5 +40,15 @@ ports:
   - "127.0.0.1:8080:3000"
 ```
 
-- **反代部署（默认推荐）**：保持 `127.0.0.1:8080:3000`，仅本机监听不暴露公网端口，用 Nginx / Caddy / 1Panel 将网页域名反代到 `http://127.0.0.1:8080`。
-- **IP 直接访问**：去掉 `127.0.0.1:` 改为 `"80:3000"` 或 `"8080:3000"`，即可直接通过 `http://<服务器IP>:<端口>` 访问。
+- **HTTPS 反向代理部署（生产强烈推荐）**：
+  - 保持 `127.0.0.1:8080:3000`，不直接对外暴露明文端口；
+  - 在 Nginx / Caddy / 1Panel / 宝塔 中反代至 `http://127.0.0.1:8080`，并传递标准反代头：
+    ```nginx
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    ```
+  - WildMail 仅在直连来源为回环/内网反代地址时信任上述转发头，既能准确按真实客户端 IP 限流防爆破，也会在检测到 `X-Forwarded-Proto: https` 时自动启用 `Secure` 登录 Cookie。
+- **IP 直接访问（仅建议临时测试）**：去掉 `127.0.0.1:` 改为 `"80:3000"` 或 `"8080:3000"`，即可通过 `http://<服务器IP>:<端口>` 访问。
+- **关于 `4190` 端口**：`4190` 为 ManageSieve 客户端远程规则管理端口，如果不需要外部邮件客户端直接管理 Sieve 规则，可在生产环境删除该端口映射。

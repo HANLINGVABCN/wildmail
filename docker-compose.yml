@@ -20,6 +20,8 @@ services:
 
   wildmail:
     image: ghcr.io/hanlingvabcn/wildmail:latest
+    # 如需直接从本地源码构建，注释上面 image 一行并取消下面 build 注释：
+    # build: ./app
     container_name: wildmail-panel
     restart: unless-stopped
     depends_on:
@@ -27,6 +29,8 @@ services:
     environment:
       - WILDMAIL_ADMIN_USER=
       - WILDMAIL_ADMIN_PASS=
+      # 生产环境建议修改内部密码（需与上方 STALWART_RECOVERY_ADMIN 冒号后一致）：
+      # - STALWART_ADMIN_PASS=wildmail-internal-admin-change-me
     ports:
       - "127.0.0.1:8080:3000"
     volumes:
