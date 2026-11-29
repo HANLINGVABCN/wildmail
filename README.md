@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.
 
 ### 方式二：直接用 `docker-compose.yml` 文件编排（无需 `.env`，适合 1Panel / 宝塔 / 反代部署）
 
-把项目放到服务器目录（例如 `/opt/wildmail`）后，直接把根目录 `docker-compose.yml` 替换成下面内容即可运行（按需改登录密码和端口）：
+把项目放到服务器目录（例如 `/opt/wildmail`）后，直接用下面这份精简编排文件启动就行（只需按需改 `WILDMAIL_ADMIN_USER`、`WILDMAIL_ADMIN_PASS` 和端口，内部密钥程序会自动生成）：
 
 ```yaml
 services:
@@ -43,7 +43,7 @@ services:
     container_name: wildmail-stalwart
     restart: unless-stopped
     environment:
-      - STALWART_RECOVERY_ADMIN=admin:Wm8kP3xQ9vR2nL7tB5cH4jF6
+      - STALWART_RECOVERY_ADMIN=admin:wildmail-internal-admin-change-me
     ports:
       - "25:25"
       - "465:465"
@@ -64,17 +64,10 @@ services:
     depends_on:
       - stalwart
     environment:
-      - STALWART_URL=http://stalwart:8080
-      - STALWART_SMTP_HOST=stalwart
-      - STALWART_ADMIN_USER=admin
-      - STALWART_ADMIN_PASS=Wm8kP3xQ9vR2nL7tB5cH4jF6
-      - WILDMAIL_DATA_DIR=/data
-      - WILDMAIL_SECRET_KEY=f4a9c2e7b1d80365a4e9f2c7b8d1035a9e4c7f2b1d80365a4e9f2c7b8d1035a9
       - WILDMAIL_ADMIN_USER=admin
       - WILDMAIL_ADMIN_PASS=Admin123456
-      - PUBLIC_IP=
     ports:
-      - "127.0.0.1:8080:3000"   # 仅本机监听供 Nginx/Caddy/1Panel 反代；如需 IP 直连去掉 127.0.0.1:
+      - "127.0.0.1:8080:3000"   # 仅本机监听供反代；如需 IP 直连去掉 127.0.0.1:
     volumes:
       - panel-data:/data
     networks:
