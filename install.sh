@@ -1,0 +1,326 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# WildMail 交互式一键安装与升级脚本
+# 用法：
+#   方式 1（在线一键）：bash <(curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh)
+#   方式 2（克隆仓库后）：git clone https://github.com/HANLINGVABCN/wildmail.git /opt/wildmail && cd /opt/wildmail && bash install.sh
+
+REPO_URL="https://github.com/HANLINGVABCN/wildmail.git"
+IMAGE_REF="ghcr.io/hanlingvabcn/wildmail:latest"
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+info()  { echo -e "${BLUE}[INFO]${NC} $*"; }
+ok()    { echo -e "${GREEN}[OK]${NC} $*"; }
+warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
+err()   { echo -e "${RED}[ERR]${NC} $*" >&2; }
+
+# 兼容 curl ... | bash（stdin 为管道时从 /dev/tty 读取交互输入）
+TTY_IN="/dev/tty"
+if [ ! -r "$TTY_IN" ]; then
+  TTY_IN="/dev/stdin"
+fi
+
+ask() {
+  local prompt="$1"
+  local default_val="${2:-}"
+  local ans=""
+  if [ -n "$default_val" ]; then
+    printf "%b%s%b [%s]: " "$CYAN" "$prompt" "$NC" "$default_val" > /dev/tty 2>/dev/null || printf "%s [%s]: " "$prompt" "$default_val"
+  else
+    printf "%b%s%b: " "$CYAN" "$prompt" "$NC" > /dev/tty 2>/dev/null || printf "%s: " "$prompt"
+  fi
+  IFS= read -r ans < "$TTY_IN" || ans=""
+  ans="${ans%$'\r'}"
+  if [ -z "$ans" ]; then
+    printf "%s" "$default_val"
+  else
+    printf "%s" "$ans"
+  fi
+}
+
+ask_secret() {
+  local prompt="$1"
+  local ans=""
+  printf "%b%s%b: " "$CYAN" "$prompt" "$NC" > /dev/tty 2>/dev/null || printf "%s: " "$prompt"
+  IFS= read -rs ans < "$TTY_IN" || ans=""
+  printf "\n" > /dev/tty 2>/dev/null || printf "\n"
+  ans="${ans%$'\r'}"
+  printf "%s" "$ans"
+}
+
+gen_rand() {
+  local len="${1:-24}"
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -base64 36 | tr -dc 'A-Za-z0-9' | head -c "$len"
+  else
+    tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "$len"
+  fi
+}
+
+yaml_escape() {
+  # Escape '$' for Docker Compose interpolation and single quotes for YAML single-quoted scalar
+  local s="$1"
+  s="${s//\$/\$\$}"
+  s="${s//\'/\'\'}"
+  printf "'%s'" "$s"
+}
+
+echo -e "${BOLD}${BLUE}"
+echo "=============================================="
+echo "   📮 WildMail 泛子域自建邮局 · 交互式安装向导"
+echo "=============================================="
+echo -e "${NC}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  warn "当前非 root 用户，如安装 Docker 或写入 /opt 目录需要 sudo 权限。"
+fi
+
+# 1. 检测/安装 Docker
+if ! command -v docker >/dev/null 2>&1; then
+  ans_docker="$(ask '未检测到 Docker，是否立即自动安装？(y/n)' 'y')"
+  if [[ "$ans_docker" =~ ^[Yy]$ ]]; then
+    info "正在安装 Docker..."
+    curl -fsSL https://get.docker.com | sh
+    systemctl enable --now docker 2>/dev/null || true
+    ok "Docker 安装完成"
+  else
+    err "请先安装 Docker 后再运行本脚本。"
+    exit 1
+  fi
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+  err "当前 Docker 未包含 docker compose 插件，请升级 Docker 或安装 docker-compose-plugin。"
+  exit 1
+fi
+
+# 2. 安装目录
+DEFAULT_DIR="/opt/wildmail"
+if [ -f "./app/Dockerfile" ] && [ -f "./docker-compose.yml" ]; then
+  DEFAULT_DIR="$(pwd)"
+fi
+INSTALL_DIR="$(ask '1) 安装目录' "$DEFAULT_DIR")"
+mkdir -p "$INSTALL_DIR"
+
+# 如果目录已有 docker-compose.yml，保留原有内部通信密码避免与已有 stalwart 卷不一致
+EXISTING_INTERNAL_PASS=""
+if [ -f "$INSTALL_DIR/docker-compose.yml" ]; then
+  warn "检测到 $INSTALL_DIR/docker-compose.yml 已存在（重新生成不会删除邮件数据卷）。"
+  EXISTING_INTERNAL_PASS="$(grep -E 'STALWART_RECOVERY_ADMIN' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null | head -n1 | sed -E "s/.*admin://; s/['\"[:space:]]+$//" || true)"
+  ans_ov="$(ask '是否重新配置并覆盖 docker-compose.yml？(y/n)' 'y')"
+  if [[ ! "$ans_ov" =~ ^[Yy]$ ]]; then
+    info "保留现有配置，直接启动/升级服务..."
+    cd "$INSTALL_DIR"
+    if grep -qE '^\s*build:' docker-compose.yml; then
+      docker compose up -d --build
+    else
+      docker compose pull && docker compose up -d
+    fi
+    docker ps --format 'table {{.Names}}\t{{.Status}}'
+    exit 0
+  fi
+fi
+
+# 3. 部署方式
+echo ""
+echo "2) 选择面板镜像方式："
+echo "   1) 使用官方预构建镜像（推荐，最快：${IMAGE_REF}）"
+echo "   2) 拉取源码本地构建（适合二次开发或自定义修改）"
+DEPLOY_MODE="$(ask '请输入选项 (1 或 2)' '1')"
+
+if [ "$DEPLOY_MODE" = "2" ]; then
+  if ! command -v git >/dev/null 2>&1; then
+    err "选择源码构建需要先安装 git（apt install -y git / yum install -y git）。"
+    exit 1
+  fi
+  if [ ! -f "$INSTALL_DIR/app/Dockerfile" ]; then
+    if [ -d "$INSTALL_DIR/.git" ]; then
+      info "更新已有仓库..."
+      git -C "$INSTALL_DIR" pull --ff-only
+    else
+      if [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null || true)" ]; then
+        TMP_CLONE="$(mktemp -d)"
+        git clone --depth 1 "$REPO_URL" "$TMP_CLONE"
+        cp -rf "$TMP_CLONE"/. "$INSTALL_DIR"/
+        rm -rf "$TMP_CLONE"
+      else
+        git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
+      fi
+    fi
+  fi
+fi
+
+# 4. 网页管理员账号与密码
+echo ""
+info "3) 设置网页管理面板管理员账号（直接回车留空 = 首次打开网页时在向导里设置）"
+ADMIN_USER="$(ask '管理员账号（至少 2 位，留空跳过）' '')"
+ADMIN_PASS=""
+AUTO_GEN_PASS="0"
+if [ -n "$ADMIN_USER" ]; then
+  while [ "${#ADMIN_USER}" -lt 2 ]; do
+    warn "账号至少需要 2 位字符"
+    ADMIN_USER="$(ask '请重新输入管理员账号（留空跳过）' '')"
+    [ -z "$ADMIN_USER" ] && break
+  done
+fi
+
+if [ -n "$ADMIN_USER" ]; then
+  while true; do
+    ADMIN_PASS="$(ask_secret '管理员密码（至少 6 位，直接回车自动生成强密码）')"
+    if [ -z "$ADMIN_PASS" ]; then
+      ADMIN_PASS="$(gen_rand 16)"
+      AUTO_GEN_PASS="1"
+      ok "已自动生成高强度管理员密码"
+      break
+    elif [ "${#ADMIN_PASS}" -lt 6 ]; then
+      warn "密码至少需要 6 位，请重新输入"
+    else
+      break
+    fi
+  done
+fi
+
+# 5. 网页访问方式与端口
+echo ""
+echo "4) 选择网页管理面板监听方式："
+echo "   1) 仅本机监听供 HTTPS 反向代理（推荐，配合 Nginx / Caddy / 1Panel / 宝塔）"
+echo "   2) 公网 IP 直接访问（测试或无反代环境）"
+LISTEN_MODE="$(ask '请输入选项 (1 或 2)' '1')"
+
+DEFAULT_PORT="8080"
+while true; do
+  WEB_PORT="$(ask '请输入网页访问端口 (1-65535)' "$DEFAULT_PORT")"
+  if [[ "$WEB_PORT" =~ ^[0-9]+$ ]] && [ "$WEB_PORT" -ge 1 ] && [ "$WEB_PORT" -le 65535 ]; then
+    break
+  fi
+  warn "端口格式无效，请输入 1~65535 之间的数字"
+done
+
+if [ "$LISTEN_MODE" = "2" ]; then
+  PORT_BIND="${WEB_PORT}:3000"
+else
+  PORT_BIND="127.0.0.1:${WEB_PORT}:3000"
+fi
+
+# 6. 内部 Stalwart 通信密码（新装自动生成高强度随机密码；重配保留原有密码避免冲突）
+if [ -n "$EXISTING_INTERNAL_PASS" ]; then
+  INTERNAL_PASS="$EXISTING_INTERNAL_PASS"
+else
+  INTERNAL_PASS="$(gen_rand 28)"
+fi
+
+# 7. 生成 docker-compose.yml
+IMAGE_BLOCK="    image: ${IMAGE_REF}"
+if [ "$DEPLOY_MODE" = "2" ]; then
+  IMAGE_BLOCK="    build: ./app"
+fi
+
+ENV_ADMIN_USER="      WILDMAIL_ADMIN_USER: $(yaml_escape "$ADMIN_USER")"
+ENV_ADMIN_PASS="      WILDMAIL_ADMIN_PASS: $(yaml_escape "$ADMIN_PASS")"
+ENV_STALWART_PASS="      STALWART_ADMIN_PASS: $(yaml_escape "$INTERNAL_PASS")"
+ENV_RECOVERY="      STALWART_RECOVERY_ADMIN: $(yaml_escape "admin:${INTERNAL_PASS}")"
+
+cat > "$INSTALL_DIR/docker-compose.yml" <<EOF
+services:
+  stalwart:
+    image: stalwartlabs/stalwart:latest
+    container_name: wildmail-stalwart
+    restart: unless-stopped
+    environment:
+${ENV_RECOVERY}
+    ports:
+      - "25:25"
+      - "465:465"
+      - "587:587"
+      - "143:143"
+      - "993:993"
+      - "4190:4190"
+    volumes:
+      - stalwart-etc:/etc/stalwart
+      - stalwart-var:/var/lib/stalwart
+    networks:
+      - wildmail-net
+
+  wildmail:
+${IMAGE_BLOCK}
+    container_name: wildmail-panel
+    restart: unless-stopped
+    depends_on:
+      - stalwart
+    environment:
+${ENV_ADMIN_USER}
+${ENV_ADMIN_PASS}
+${ENV_STALWART_PASS}
+    ports:
+      - "${PORT_BIND}"
+    volumes:
+      - panel-data:/data
+    networks:
+      - wildmail-net
+
+volumes:
+  stalwart-etc:
+  stalwart-var:
+  panel-data:
+
+networks:
+  wildmail-net:
+    driver: bridge
+EOF
+
+chmod 600 "$INSTALL_DIR/docker-compose.yml"
+ok "已生成配置文件：$INSTALL_DIR/docker-compose.yml（权限 600）"
+
+# 8. 拉取/构建并启动
+cd "$INSTALL_DIR"
+if [ "$DEPLOY_MODE" = "2" ]; then
+  info "正在从源码构建并启动容器..."
+  docker compose up -d --build
+else
+  info "正在拉取官方镜像并启动容器..."
+  docker compose pull && docker compose up -d
+fi
+
+echo ""
+docker ps --filter "name=wildmail-" --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+
+echo ""
+echo -e "${BOLD}${GREEN}=============================================="
+echo "   ✅ WildMail 部署完成！"
+echo "==============================================${NC}"
+echo "  安装目录：${INSTALL_DIR}"
+if [ "$LISTEN_MODE" = "2" ]; then
+  PUB_IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || echo '<你的服务器IP>')"
+  echo "  访问地址：http://${PUB_IP}:${WEB_PORT}"
+  echo "  安全提示：生产环境建议在面板前挂载 HTTPS 反向代理"
+else
+  echo "  反代目标：http://127.0.0.1:${WEB_PORT}"
+  echo "  下一步  ：在 Nginx / Caddy / 1Panel / 宝塔 中将域名反代到 http://127.0.0.1:${WEB_PORT} 并开启 HTTPS"
+fi
+if [ -n "$ADMIN_USER" ]; then
+  echo "  管理账号：${ADMIN_USER}"
+  if [ "$AUTO_GEN_PASS" = "1" ]; then
+    echo "  初始密码：${ADMIN_PASS}  （请立即妥善保存）"
+  else
+    echo "  管理密码：（您刚才自行设置的密码）"
+  fi
+else
+  echo "  初始登录：首次打开网页后将自动进入初始化向导设置管理员账号与 2FA"
+fi
+echo ""
+echo "  常用命令："
+if [ "$DEPLOY_MODE" = "2" ]; then
+  echo "    升级更新：cd ${INSTALL_DIR} && git pull && docker compose up -d --build"
+else
+  echo "    升级更新：cd ${INSTALL_DIR} && docker compose pull && docker compose up -d"
+fi
+echo "    查看日志：cd ${INSTALL_DIR} && docker compose logs -f --tail 100 wildmail"
+echo "=============================================="

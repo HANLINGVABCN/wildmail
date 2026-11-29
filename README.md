@@ -1,21 +1,39 @@
 # WildMail — 全中文开箱即用泛子域自建邮局
 
-基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、4 级权限与邀请码注册系统、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），支持 **GHCR 预构建多架构镜像直跑** 或 **拉取源码本地构建**。
+基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、4 级权限与邀请码注册系统、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），支持 **交互式一键部署**、**GHCR 官方多架构镜像（`amd64` / `arm64`）** 与 **源码本地构建**。
 
 ---
 
 ## 快速部署
 
-### 第 1 步：安装 Docker（已安装可跳过）
+### 方法一：交互式一键安装（推荐，自动引导填账号、密码与端口）
+
+直接执行下面一条命令，脚本会自动检测/安装 Docker，并依次通过交互式提问引导你配置 **安装目录、镜像/源码模式、管理员账号、管理员密码（可留空走网页向导或自动生成强密码）、网页端口与监听方式（反代/直连）**，同时自动生成随机内部通信密钥并启动服务：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh)
+```
+
+如果你习惯先拉取仓库到本地再运行，也可以：
+
+```bash
+git clone https://github.com/HANLINGVABCN/wildmail.git /opt/wildmail
+cd /opt/wildmail
+bash install.sh
+```
+
+---
+
+### 方法二：手动拉取 / 手动编写 `docker-compose.yml`
+
+#### 1. 安装 Docker（已安装可跳过）
 
 ```bash
 curl -fsSL https://get.docker.com | sh
 systemctl enable --now docker
 ```
 
-### 第 2 步：拉取项目并配置 `docker-compose.yml`
-
-#### 方式 A：拉取仓库（推荐，包含编排文件、文档与 Agent Skill）
+#### 2. 拉取项目（或新建目录）并编辑 `docker-compose.yml`
 
 ```bash
 git clone https://github.com/HANLINGVABCN/wildmail.git /opt/wildmail
@@ -23,14 +41,7 @@ cd /opt/wildmail
 nano docker-compose.yml
 ```
 
-#### 方式 B：不拉代码，仅创建编排文件（纯镜像直跑）
-
-```bash
-mkdir -p /opt/wildmail && cd /opt/wildmail
-nano docker-compose.yml
-```
-
-`docker-compose.yml` 参考配置如下，在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你的网页管理员账号密码（也可留空，首次打开网页通过初始化向导设置）：
+> 说明：仓库里已自带一份 `docker-compose.yml` 模板；打开后按需填写 `WILDMAIL_ADMIN_USER` / `WILDMAIL_ADMIN_PASS`（留空则首次打开网页进入初始化向导）以及网页端口（默认 `127.0.0.1:8080:3000` 供反代使用）。如果不想拉代码，也可以直接 `mkdir -p /opt/wildmail && cd /opt/wildmail && nano docker-compose.yml` 粘贴下方内容：
 
 ```yaml
 services:
@@ -55,19 +66,19 @@ services:
 
   wildmail:
     image: ghcr.io/hanlingvabcn/wildmail:latest
-    # 如需直接从本地源码构建，将上面 image 一行注释掉，取消下面 build 注释即可：
+    # 如需直接从本地源码构建，注释上面 image 一行并取消下面 build 注释：
     # build: ./app
     container_name: wildmail-panel
     restart: unless-stopped
     depends_on:
       - stalwart
     environment:
-      - WILDMAIL_ADMIN_USER=      # 填写你的网页登录账号（至少 2 位）
-      - WILDMAIL_ADMIN_PASS=      # 填写你的网页登录密码（至少 6 位）
-      # 生产环境建议同时修改内部通信密码（需与上方 STALWART_RECOVERY_ADMIN 冒号后一致）：
+      - WILDMAIL_ADMIN_USER=      # 填写网页管理员账号（至少 2 位，留空走网页向导）
+      - WILDMAIL_ADMIN_PASS=      # 填写网页管理员密码（至少 6 位，留空走网页向导）
+      # 生产环境建议修改内部密码（需与上方 STALWART_RECOVERY_ADMIN 冒号后一致）：
       # - STALWART_ADMIN_PASS=你的随机强密码
     ports:
-      - "127.0.0.1:8080:3000"     # 仅本机监听供 HTTPS 反代；如需 IP 直连去掉 127.0.0.1:
+      - "127.0.0.1:8080:3000"     # 仅本机监听供 HTTPS 反代；如需 IP 直连改成 "8080:3000"
     volumes:
       - panel-data:/data
     networks:
@@ -83,31 +94,26 @@ networks:
     driver: bridge
 ```
 
-保存退出（`nano` 按 `Ctrl + O` → 回车 → `Ctrl + X`）。
-
-> 需要自定义加密主密钥、多 IP 绑定、开启 `/docs`、重置管理员密码或紧急关闭 2FA，请查看 👉 **[完整环境变量与高级配置说明](docs/ENV_REFERENCE.md)**。
-
-### 第 3 步：启动服务
+保存退出（`nano` 按 `Ctrl + O` → 回车 → `Ctrl + X`），然后启动：
 
 ```bash
-cd /opt/wildmail
-
-# 使用预构建镜像启动（默认）
+# 使用官方预构建镜像启动（默认）
 docker compose pull && docker compose up -d
 
-# 如果你在 docker-compose.yml 中改成了 build: ./app（从源码构建），请用：
+# 如改成了 build: ./app（源码构建），请用：
 # docker compose up -d --build
 
 docker ps
 ```
 
-看到 `wildmail-stalwart` 和 `wildmail-panel` 两个容器状态都是 `Up` 即启动成功。
+> 需要自定义加密主密钥、多 IP 绑定、开启 `/docs`、重置管理员密码或紧急关闭 2FA，请查看 👉 **[完整环境变量与高级配置说明](docs/ENV_REFERENCE.md)**。
 
-### 第 4 步：配置 HTTPS 反向代理并登录
+---
 
-- **生产环境强烈建议配置 HTTPS**：在 Nginx / Caddy / 1Panel / 宝塔 中，将你的网页域名反向代理到 `http://127.0.0.1:8080`，并正常透传 `X-Forwarded-For` 与 `X-Forwarded-Proto` 请求头（WildMail 会自动识别反代 HTTPS 并开启 `Secure` Cookie）。
-- 浏览器打开你的网页域名，使用第 2 步填写的账号密码登录（若留空则自动进入网页初始化向导）。
-- 如仅在内网或测试环境希望用 `http://<服务器IP>:8080` 直连，可将 `"127.0.0.1:8080:3000"` 改为 `"8080:3000"`（或 `"80:3000"`）后再执行 `docker compose up -d`。
+### 访问面板与 HTTPS 反向代理
+
+- **生产环境强烈建议配置 HTTPS**：在 Nginx / Caddy / 1Panel / 宝塔 中将网页域名反代到 `http://127.0.0.1:<你设置的端口>`（默认 `8080`），并透传 `X-Forwarded-For` 与 `X-Forwarded-Proto` 请求头（WildMail 会自动识别反代 HTTPS 并开启 `Secure` Cookie）。
+- 浏览器打开你的网页域名登录；如未预设账号密码，首次访问会自动进入初始化向导并可绑定 TOTP 2FA。
 
 ### 日常维护与无损升级
 
@@ -135,7 +141,7 @@ docker compose logs -f --tail 100 stalwart
 
 ## 核心特性
 
-1. **双模式开箱部署 + 预设账号直登**：提供官方多架构预构建镜像（`linux/amd64` / `linux/arm64`）与源码一键构建两种方式；支持编排文件预设管理员账号密码直登，面板内随时绑定/关闭 TOTP 2FA。
+1. **交互式一键部署 + 双模式支持**：提供 [install.sh](install.sh) 交互式安装向导（自动生成强随机内部密钥），同时支持官方多架构预构建镜像（`linux/amd64` / `linux/arm64`）与本地源码构建。
 2. **4 级递减权限体系（RBAC）与 SMTP 角色隔离**：
    - `系统管理员`（含面板账号与系统管理员邮箱，统一复用系统 2FA）→ 全部域名配置、安全设置、Cloudflare 与全局收发；
    - `普通管理员` → 查看全部域名、全域名收发、管理邮箱与特权用户、管理邀请码审批，不可见域名底层/CF/安全配置；
