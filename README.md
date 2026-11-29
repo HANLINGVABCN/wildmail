@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.
 
 ### 方式二：直接用 `docker-compose.yml` 文件编排（无需 `.env`，适合 1Panel / 宝塔 / 反代部署）
 
-把项目放到服务器目录（例如 `/opt/wildmail`）后，直接用下面这份精简编排文件启动就行（只需按需改 `WILDMAIL_ADMIN_USER`、`WILDMAIL_ADMIN_PASS` 和端口，内部密钥程序会自动生成）：
+把项目放到服务器目录（例如 `/opt/wildmail`）后，直接用下面这份精简编排文件启动就行（在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你自己的账号和密码；其他内部密钥与参数均有默认值）：
 
 ```yaml
 services:
@@ -64,10 +64,10 @@ services:
     depends_on:
       - stalwart
     environment:
-      - WILDMAIL_ADMIN_USER=admin
-      - WILDMAIL_ADMIN_PASS=Admin123456
+      - WILDMAIL_ADMIN_USER=      # 填写你的网页登录账号（至少 2 位）
+      - WILDMAIL_ADMIN_PASS=      # 填写你的网页登录密码（至少 6 位）
     ports:
-      - "127.0.0.1:8080:3000"   # 仅本机监听供反代；如需 IP 直连去掉 127.0.0.1:
+      - "127.0.0.1:8080:3000"     # 仅本机监听供反代；如需 IP 直连去掉 127.0.0.1:
     volumes:
       - panel-data:/data
     networks:
@@ -89,7 +89,9 @@ networks:
 docker compose up -d --build
 ```
 
-将你的网页域名反代到 `http://127.0.0.1:8080` 后，打开即可用 `admin` / `Admin123456` 直接登录（建议登录后修改密码）。
+将你的网页域名反代到 `http://127.0.0.1:8080` 后，打开即可用上面填写的账号密码直接登录（如果两项都留空，首次打开会自动进入网页初始化向导）。
+
+> 需要自定义内部密钥、多 IP 绑定、重置密码或查看全部可选变量，请查看 👉 **[完整环境变量与高级配置说明](docs/ENV_REFERENCE.md)**。
 
 ### 一键脚本常用参数
 
