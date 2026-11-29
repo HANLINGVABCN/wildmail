@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta name="theme-color" content="#0f172a" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%234f46e5'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='34'%3E%F0%9F%93%AE%3C/text%3E%3C/svg%3E" />
 <title>WildMail · 泛子域自建邮局</title>
 <style>
   :root {
@@ -728,6 +729,21 @@
 <body>
 <div id="toast" class="toast hidden"></div>
 
+<!-- GLOBAL CUSTOM DIALOG (Replaces all ugly native browser confirm/prompt popups) -->
+<div id="wm-dialog-modal" class="modal-mask hidden" style="z-index:1200;" onclick="if(event.target===this)_resolveWmDialog(null)">
+  <div class="modal modal-sm" style="max-width:420px;padding:24px;">
+    <h3 id="wm-dlg-title" style="margin:0 0 8px;font-size:16px;">确认操作</h3>
+    <div id="wm-dlg-msg" class="muted" style="line-height:1.65;white-space:pre-line;margin-bottom:14px;font-size:13px;color:#475569;"></div>
+    <div id="wm-dlg-input-wrap" class="hidden" style="margin-bottom:16px;">
+      <input id="wm-dlg-input" onkeydown="if(event.key==='Enter')_confirmWmDialog();else if(event.key==='Escape')_resolveWmDialog(null);" />
+    </div>
+    <div class="row-inline" style="justify-content:flex-end;gap:8px;">
+      <button id="wm-dlg-cancel" type="button" onclick="_resolveWmDialog(null)">取消</button>
+      <button id="wm-dlg-ok" type="button" class="btn-primary" onclick="_confirmWmDialog()">确认</button>
+    </div>
+  </div>
+</div>
+
 <!-- 1. NOT INITIALIZED NOTICE (Web setup disabled for security) -->
 <div id="view-setup" class="auth-wrap hidden">
   <div class="auth-card">
@@ -1271,10 +1287,10 @@
               <span>封禁时长</span>
               <select id="ig-ban-dur" onchange="document.getElementById('ig-ban-custom-min').classList.toggle('hidden', this.value!=='custom')">
                 <option value="30">30 分钟</option>
-                <option value="60" selected>1 小时</option>
+                <option value="60">1 小时</option>
                 <option value="1440">24 小时</option>
                 <option value="10080">7 天</option>
-                <option value="0">永久封禁</option>
+                <option value="0" selected>永久封禁</option>
                 <option value="custom">自定义分钟...</option>
               </select>
             </label>
@@ -1797,6 +1813,63 @@ async function api(url, opts={}) {
   if (!res.ok) throw new Error((data && data.detail) ? data.detail : (typeof data === 'string' ? data : '请求失败'));
   return data;
 }
+let _wmDlgResolver = null;
+let _wmDlgMode = 'confirm';
+
+function _resolveWmDialog(val) {
+  const m = document.getElementById('wm-dialog-modal');
+  if (m) m.classList.add('hidden');
+  const fn = _wmDlgResolver;
+  _wmDlgResolver = null;
+  if (fn) fn(val);
+}
+
+function _confirmWmDialog() {
+  if (_wmDlgMode === 'prompt') {
+    const val = document.getElementById('wm-dlg-input').value;
+    _resolveWmDialog(val);
+  } else {
+    _resolveWmDialog(true);
+  }
+}
+
+function wmConfirm(message, opts = {}) {
+  return new Promise((resolve) => {
+    _wmDlgMode = 'confirm';
+    _wmDlgResolver = (v) => resolve(v === true);
+    document.getElementById('wm-dlg-title').textContent = opts.title || '确认操作';
+    document.getElementById('wm-dlg-msg').textContent = message || '';
+    document.getElementById('wm-dlg-input-wrap').classList.add('hidden');
+    const okBtn = document.getElementById('wm-dlg-ok');
+    okBtn.textContent = opts.okText || '确认';
+    okBtn.className = opts.danger ? 'btn-danger' : 'btn-primary';
+    document.getElementById('wm-dlg-cancel').classList.remove('hidden');
+    document.getElementById('wm-dialog-modal').classList.remove('hidden');
+    okBtn.focus();
+  });
+}
+
+function wmPrompt(message, defaultValue = '', opts = {}) {
+  return new Promise((resolve) => {
+    _wmDlgMode = 'prompt';
+    _wmDlgResolver = resolve;
+    document.getElementById('wm-dlg-title').textContent = opts.title || '请输入';
+    document.getElementById('wm-dlg-msg').textContent = message || '';
+    const wrap = document.getElementById('wm-dlg-input-wrap');
+    const inp = document.getElementById('wm-dlg-input');
+    wrap.classList.remove('hidden');
+    inp.value = defaultValue ?? '';
+    inp.placeholder = opts.placeholder || '';
+    inp.readOnly = Boolean(opts.readOnly);
+    const okBtn = document.getElementById('wm-dlg-ok');
+    okBtn.textContent = opts.okText || '确认';
+    okBtn.className = opts.danger ? 'btn-danger' : 'btn-primary';
+    document.getElementById('wm-dlg-cancel').classList.toggle('hidden', Boolean(opts.hideCancel));
+    document.getElementById('wm-dialog-modal').classList.remove('hidden');
+    setTimeout(() => { inp.focus(); inp.select(); }, 20);
+  });
+}
+
 function copyText(txt) {
   const str = String(txt ?? '');
   const fallback = () => {
@@ -1813,7 +1886,7 @@ function copyText(txt) {
       ta.remove();
       if (ok) { toast('已复制到剪贴板'); return; }
     } catch {}
-    prompt('当前浏览器限制自动复制，请按 Ctrl+C 复制：', str);
+    wmPrompt('当前浏览器限制自动复制，请直接按 Ctrl+C 复制下方内容：', str, { title: '手动复制', okText: '关闭', readOnly: true, hideCancel: true });
   };
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext) {
     navigator.clipboard.writeText(str).then(() => toast('已复制到剪贴板')).catch(fallback);
@@ -2501,7 +2574,7 @@ function syncBulkBar() {
 async function doBatchAction(payload) {
   const items = Array.from(S.selectedMsgs.values());
   if (!items.length) return;
-  if (payload.destroy && !confirm(`确认彻底删除选中的 ${items.length} 封邮件？此操作不可恢复。`)) return;
+  if (payload.destroy && !(await wmConfirm(`确认彻底删除选中的 ${items.length} 封邮件？此操作不可恢复。`, { title: '彻底删除邮件', danger: true, okText: '彻底删除' }))) return;
   try {
     const r = await api('/api/webmail/batch-action', {
       method: 'POST',
@@ -2527,7 +2600,7 @@ function doBatchMove(val) {
 }
 
 async function createCustomFolder() {
-  const name = prompt('请输入新建自定义文件夹名称（例如：账单、工作、重要凭证）：', '');
+  const name = await wmPrompt('请输入新文件夹名称（例如：账单、工作、重要凭证）：', '', { title: '新建自定义文件夹', placeholder: '文件夹名称', okText: '创建' });
   if (!name || !name.trim()) return;
   try {
     await api('/api/webmail/folders', {
@@ -2540,7 +2613,7 @@ async function createCustomFolder() {
 }
 
 async function renameCustomFolder(folderId, oldName, mbEmail) {
-  const name = prompt(`重命名文件夹「${oldName}」为：`, oldName);
+  const name = await wmPrompt(`将文件夹「${oldName}」重命名为：`, oldName, { title: '重命名文件夹', okText: '保存' });
   if (!name || !name.trim() || name.trim() === oldName) return;
   try {
     await api(`/api/webmail/folders/${encodeURIComponent(folderId)}`, {
@@ -2553,7 +2626,7 @@ async function renameCustomFolder(folderId, oldName, mbEmail) {
 }
 
 async function deleteCustomFolder(folderId, name, mbEmail) {
-  if (!confirm(`确认删除自定义文件夹「${name}」？（若文件夹内仍有邮件，请先移走或删除邮件）`)) return;
+  if (!(await wmConfirm(`确认删除自定义文件夹「${name}」？（若文件夹内仍有邮件，请先移走或删除邮件）`, { title: '删除文件夹', danger: true, okText: '删除' }))) return;
   try {
     await api(`/api/webmail/folders/${encodeURIComponent(folderId)}?` + new URLSearchParams({ mailbox_email: mbEmail || S.folderOwnerMailbox || '' }).toString(), {
       method: 'DELETE',
@@ -2848,7 +2921,7 @@ async function msgAction(msgId, mbEmail, payload) {
 }
 
 async function emptyCurrentFolder() {
-  if (!confirm('确认彻底清空当前文件夹中的所有邮件？此操作不可恢复。')) return;
+  if (!(await wmConfirm('确认彻底清空当前文件夹中的所有邮件？此操作不可恢复。', { title: '清空文件夹', danger: true, okText: '确认清空' }))) return;
   try {
     const r = await api('/api/webmail/empty-folder', {
       method: 'POST',
@@ -3571,7 +3644,7 @@ function renderDomainAccounts() {
 async function quickSetMailboxRole(emailAddr, newRole, prevRole) {
   if (newRole === prevRole) return;
   const rm = roleMeta(newRole);
-  if (!confirm(`确认将 ${emailAddr} 的权限修改为「${rm.label}」？\n说明：${rm.desc}\n（变更后该邮箱活跃会话将自动下线重登）`)) {
+  if (!(await wmConfirm(`确认将 ${emailAddr} 的权限修改为「${rm.label}」？\n说明：${rm.desc}\n（变更后该邮箱活跃会话将自动下线重登）`, { title: '修改角色权限', okText: '确认修改' }))) {
     renderDomainAccounts();
     return;
   }
@@ -3715,7 +3788,7 @@ async function doChangeSelfPassword() {
 }
 
 async function delMailbox(emailAddr) {
-  if (!confirm(`确认删除邮箱 ${emailAddr}？`)) return;
+  if (!(await wmConfirm(`确认删除邮箱 ${emailAddr}？`, { title: '删除邮箱', danger: true, okText: '删除' }))) return;
   try {
     await api(`/api/mailboxes/${encodeURIComponent(emailAddr)}`, { method: 'DELETE' });
     toast('已删除');
@@ -3734,7 +3807,7 @@ function quickTestSend(dom) {
 }
 
 async function delDomain(domain) {
-  if (!confirm(`确认删除域名 ${domain} 及其关联邮箱记录？`)) return;
+  if (!(await wmConfirm(`确认删除域名 ${domain} 及其关联邮箱记录？`, { title: '删除域名', danger: true, okText: '删除域名' }))) return;
   try {
     await api(`/api/domains/${encodeURIComponent(domain)}`, { method: 'DELETE' });
     toast(`已删除 ${domain}`);
@@ -4072,7 +4145,7 @@ async function saveIpGuardConfig() {
 }
 
 async function resetIpGuardRules() {
-  if (!confirm('确认将自动封禁规则恢复为系统默认规则吗？')) return;
+  if (!(await wmConfirm('确认将自动封禁规则恢复为系统默认规则吗？', { title: '恢复默认规则', okText: '确认恢复' }))) return;
   try {
     await api('/api/security/ip-guard/config/reset-rules', { method: 'POST' });
     toast('已恢复默认封禁规则');
@@ -4084,11 +4157,11 @@ async function doManualBanIp() {
   const ip = document.getElementById('ig-ban-ip').value.trim();
   if (!ip) return toast('请输入要封禁的 IP 或 CIDR 网段', 'err');
   const durSel = document.getElementById('ig-ban-dur').value;
-  const mins = durSel === 'custom' ? Number(document.getElementById('ig-ban-custom-min').value || 60) : Number(durSel);
+  const mins = durSel === 'custom' ? Number(document.getElementById('ig-ban-custom-min').value || 0) : Number(durSel);
   const reason = document.getElementById('ig-ban-reason').value.trim();
   try {
     await api('/api/security/ip-guard/bans', { method: 'POST', body: JSON.stringify({ ip, ban_minutes: mins, reason }) });
-    toast(`已封禁 ${ip}`);
+    toast(mins === 0 ? `已永久封禁 ${ip}` : `已封禁 ${ip}`);
     document.getElementById('ig-ban-ip').value = '';
     document.getElementById('ig-ban-reason').value = '';
     loadIpGuard();
@@ -4096,13 +4169,9 @@ async function doManualBanIp() {
 }
 
 async function quickBanIp(ip) {
-  const minsStr = prompt(`确认封禁 IP ${ip}？\n请输入封禁分钟数（填 0 表示永久封禁）：`, '60');
-  if (minsStr === null) return;
-  const mins = Number(minsStr.trim());
-  if (!Number.isFinite(mins) || mins < 0) return toast('分钟数格式无效', 'err');
   try {
-    await api('/api/security/ip-guard/bans', { method: 'POST', body: JSON.stringify({ ip, ban_minutes: mins, reason: '日志快捷封禁' }) });
-    toast(`已封禁 ${ip}`);
+    await api('/api/security/ip-guard/bans', { method: 'POST', body: JSON.stringify({ ip, ban_minutes: 0, reason: '日志一键永久封禁' }) });
+    toast(`已永久封禁 ${ip}`);
     loadIpGuard();
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -4116,7 +4185,7 @@ async function doUnbanIp(ip) {
 }
 
 async function doClearAutoBans() {
-  if (!confirm('确认清空全部「自动触发」的封禁记录吗？（手动封禁会保留）')) return;
+  if (!(await wmConfirm('确认清空全部「自动触发」的封禁记录吗？（手动封禁会保留）', { title: '清空自动封禁', danger: true, okText: '确认清空' }))) return;
   try {
     const r = await api('/api/security/ip-guard/bans/clear', { method: 'POST', body: JSON.stringify({ mode: 'auto' }) });
     toast(`已清理 ${r.cleared || 0} 条自动封禁`);
@@ -4200,7 +4269,7 @@ async function loadIpGuardLogs(page) {
 }
 
 async function clearIpGuardLogs() {
-  if (!confirm('确认清空全部 IP 访问与安全日志吗？')) return;
+  if (!(await wmConfirm('确认清空全部 IP 访问与安全日志吗？', { title: '清空访问日志', danger: true, okText: '确认清空' }))) return;
   try {
     const r = await api('/api/security/ip-guard/logs', { method: 'DELETE' });
     toast(`已清空 ${r.cleared || 0} 条日志`);
@@ -4641,7 +4710,7 @@ async function toggleArchiveInvite(invId, archive) {
   const msg = archive
     ? '确认归档此邀请码？归档后无法再用于新注册，但邀请码与下方所有申请记录会永久保留。'
     : '确认取消归档并重新启用此邀请码？';
-  if (!confirm(msg)) return;
+  if (!(await wmConfirm(msg, { title: archive ? '归档邀请码' : '恢复启用邀请码', okText: archive ? '确认归档' : '恢复启用' }))) return;
   try {
     await api(`/api/invites/${encodeURIComponent(invId)}/archive`, {
       method: 'PATCH',
@@ -4653,7 +4722,7 @@ async function toggleArchiveInvite(invId, archive) {
 }
 
 async function approveApplication(appId, emailAddr) {
-  if (!confirm(`确认同意申请并立即开通普通邮箱 ${emailAddr}？`)) return;
+  if (!(await wmConfirm(`确认同意申请并立即开通普通邮箱 ${emailAddr}？`, { title: '同意注册申请', okText: '同意开通' }))) return;
   try {
     await api(`/api/invites/applications/${encodeURIComponent(appId)}/approve`, {
       method: 'POST',
@@ -4666,7 +4735,7 @@ async function approveApplication(appId, emailAddr) {
 }
 
 async function rejectApplication(appId, emailAddr) {
-  const reason = prompt(`拒绝 ${emailAddr} 的申请（可留空拒绝理由）：`, '');
+  const reason = await wmPrompt(`拒绝 ${emailAddr} 的申请（可留空拒绝理由）：`, '', { title: '拒绝注册申请', placeholder: '可选填写拒绝原因', danger: true, okText: '确认拒绝' });
   if (reason === null) return;
   try {
     await api(`/api/invites/applications/${encodeURIComponent(appId)}/reject`, {
