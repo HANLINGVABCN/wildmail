@@ -226,7 +226,7 @@
 
   .main { flex: 1; height: 100%; padding: 24px 30px; overflow-y: auto; min-width: 0; }
   .main.wm-mode { padding: 14px 18px; overflow: hidden; display: flex; flex-direction: column; }
-  .page-wrap { max-width: 1240px; margin: 0 auto; width: 100%; }
+  .page-wrap { max-width: none; margin: 0; width: 100%; }
   #tab-webmail { display: flex; flex-direction: column; height: 100%; min-height: 0; }
   .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
   .page-head h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.018em; display: inline-flex; align-items: center; gap: 8px; }
@@ -4486,26 +4486,39 @@ function renderInviteDetail(inv) {
 
   document.getElementById('inv-detail-apps-title').textContent = `挂载的申请与注册记录（共 ${apps.length} 条）`;
   document.getElementById('inv-detail-apps').innerHTML = apps.length
-    ? apps.map(a => `<div class="inv-app-row ${a.status === 'pending' ? 'is-pending' : ''}">
-        <div style="min-width:0;flex:1;">
-          <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-            <code style="font-weight:700;">${esc(a.desired_email)}</code>
-            ${appStatusBadge(a.status)}
-            ${a.display_name ? `<span class="muted" style="font-size:12px;">昵称：${esc(a.display_name)}</span>` : ''}
-            <span class="muted" style="font-size:12px;">${esc(fmtEpoch(a.created_at))}</span>
-          </div>
-          <div class="muted" style="font-size:12.5px;line-height:1.6;">
-            ${a.contact_email ? `联系邮箱：<code>${esc(a.contact_email)}</code>` : '联系邮箱：未填写'}
-            ${a.reason ? ` · 申请备注：${esc(a.reason)}` : ''}
-            ${a.client_ip ? ` · IP：${esc(a.client_ip)}` : ''}
-            ${a.review_note ? `<div style="margin-top:2px;color:#475569;">处理备注：${esc(a.review_note)}</div>` : ''}
-          </div>
-        </div>
-        ${a.status === 'pending' ? `<div class="row-inline" style="gap:6px;flex-shrink:0;">
-          <button class="btn-success btn-sm" onclick="approveApplication('${escJs(a.id)}','${escJs(a.desired_email)}')">✅ 同意开通</button>
-          <button class="btn-danger btn-sm" onclick="rejectApplication('${escJs(a.id)}','${escJs(a.desired_email)}')">❌ 拒绝</button>
-        </div>` : ''}
-      </div>`).join('')
+    ? `<div class="table-wrap"><table>
+        <thead>
+          <tr>
+            <th>申请邮箱</th>
+            <th>状态</th>
+            <th>昵称</th>
+            <th>联系邮箱</th>
+            <th>备注</th>
+            <th>来源 IP</th>
+            <th>时间</th>
+            <th style="text-align:right;">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${apps.map(a => {
+            const noteTxt = [a.reason, a.review_note].filter(Boolean).join(' / ') || '-';
+            return `<tr style="${a.status === 'pending' ? 'background:#fffdf5;' : ''}">
+              <td style="white-space:nowrap;"><code style="font-weight:700;">${esc(a.desired_email)}</code></td>
+              <td style="white-space:nowrap;">${appStatusBadge(a.status)}</td>
+              <td style="white-space:nowrap;">${esc(a.display_name || '-')}</td>
+              <td style="white-space:nowrap;">${a.contact_email ? `<code>${esc(a.contact_email)}</code>` : '<span class="muted">-</span>'}</td>
+              <td style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(noteTxt)}">${esc(noteTxt)}</td>
+              <td style="white-space:nowrap;"><code>${esc(a.client_ip || '-')}</code></td>
+              <td style="white-space:nowrap;" class="muted">${esc(fmtEpoch(a.created_at) || '-')}</td>
+              <td class="actions-cell">
+                ${a.status === 'pending'
+                  ? `<button class="btn-success btn-sm" onclick="approveApplication('${escJs(a.id)}','${escJs(a.desired_email)}')">✅ 同意</button> <button class="btn-danger btn-sm" onclick="rejectApplication('${escJs(a.id)}','${escJs(a.desired_email)}')">❌ 拒绝</button>`
+                  : '<span class="muted">-</span>'}
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table></div>`
     : '<div class="muted" style="font-size:13px;padding:12px 2px;">该邀请码下暂无申请或注册记录</div>';
 }
 
