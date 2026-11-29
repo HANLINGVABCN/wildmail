@@ -476,20 +476,30 @@ class StalwartClient:
         acct = await self.get_mgmt_account_id()
         await self.jmap_call([["x:Account/set", {"accountId": acct, "destroy": [account_id]}, "a0"]])
 
-    async def sync_wildcard_rules(self, domains: list[dict[str, Any]]) -> dict[str, Any]:
+    async def sync_wildcard_rules(
+        self,
+        domains: list[dict[str, Any]],
+        mailboxes: Optional[list[dict[str, Any]]] = None,
+    ) -> dict[str, Any]:
         """
         Compile and push Stalwart MTA stage expressions for:
           1. Wildcard subdomain catch-all receiving (x:MtaStageRcpt.rewrite)
-          2. Arbitrary prefix & wildcard subdomain sending (x:MtaStageAuth.mustMatchSender)
+          2. Role-scoped arbitrary prefix & wildcard subdomain sending (x:MtaStageAuth.mustMatchSender)
+             - super_admin / admin: may send from any managed domain & subdomain
+             - privileged: may send only from own domain & its subdomains, never spoofing other existing accounts
+             - user (ordinary): mustMatchSender = true (strictly own address only, even via external SMTP clients)
           3. Automatic parent-domain DKIM signing for all subdomains (x:MtaStageData.dkimSignDomain)
         """
         acct = await self.get_mgmt_account_id()
 
+        def _q(val: str) -> str:
+            return val.strip().lower().replace("'", "").replace("\\", "")
+
         # 1. RCPT rewrite: route *@*.<domain> -> catchall_target
         rcpt_matches = []
         for d in domains:
-            dom = d["domain"].lower()
-            target = (d.get("catchall_target") or "").strip().lower()
+            dom = _q(d["domain"])
+            target = _q(d.get("catchall_target") or "")
             if d.get("wildcard_subdomain_enabled") and target:
                 rcpt_matches.append(
                     {
@@ -499,21 +509,60 @@ class StalwartClient:
                 )
         rcpt_expr = {"match": {str(i): m for i, m in enumerate(rcpt_matches)}, "else": "false"}
 
-        # 2. AUTH mustMatchSender: allow authenticated users to send as any prefix/subdomain of managed domains
-        send_conditions = []
-        for d in domains:
-            dom = d["domain"].lower()
-            if d.get("wildcard_send_enabled"):
-                send_conditions.append(f"sender_domain == '{dom}' || ends_with(sender_domain, '.{dom}')")
+        # 2. AUTH mustMatchSender: strictly enforce 4-tier role boundaries even on external SMTP clients
+        wildcard_domains = [_q(d["domain"]) for d in domains if d.get("wildcard_send_enabled")]
         auth_matches = []
-        if send_conditions:
-            joined = " || ".join(send_conditions)
-            auth_matches.append(
-                {
-                    "if": f"!is_empty(authenticated_as) && ({joined})",
-                    "then": "false",
-                }
-            )
+        if wildcard_domains and mailboxes:
+            def _mb_role(mb: dict[str, Any]) -> str:
+                r = (mb.get("role") or "").strip().lower()
+                if r in ("super_admin", "admin", "privileged", "user"):
+                    return r
+                return "super_admin" if mb.get("is_admin") else "user"
+
+            admin_emails = sorted({_q(m["email"]) for m in mailboxes if _mb_role(m) in ("super_admin", "admin") and m.get("email")})
+            if admin_emails:
+                admin_cond = " || ".join(f"authenticated_as == '{e}'" for e in admin_emails)
+                dom_cond = " || ".join(
+                    f"sender_domain == '{dom}' || ends_with(sender_domain, '.{dom}')" for dom in wildcard_domains
+                )
+                auth_matches.append(
+                    {
+                        "if": f"({admin_cond}) && ({dom_cond})",
+                        "then": "false",
+                    }
+                )
+
+            # Privileged users: allowed ONLY for their own domain & its subdomains, and blocked from spoofing other accounts
+            by_domain: dict[str, list[str]] = {}
+            for m in mailboxes:
+                dkey = _q(m.get("domain") or "")
+                ekey = _q(m.get("email") or "")
+                if dkey and ekey:
+                    by_domain.setdefault(dkey, []).append(ekey)
+
+            for m in mailboxes:
+                if _mb_role(m) != "privileged":
+                    continue
+                own_dom = _q(m.get("domain") or "")
+                own_email = _q(m.get("email") or "")
+                if not own_email or own_dom not in wildcard_domains:
+                    continue
+                other_emails = sorted(e for e in set(by_domain.get(own_dom, [])) if e != own_email)
+                cond = f"authenticated_as == '{own_email}' && (sender_domain == '{own_dom}' || ends_with(sender_domain, '.{own_dom}'))"
+                if other_emails:
+                    anti_spoof = " && ".join(f"sender != '{o}'" for o in other_emails)
+                    cond = f"{cond} && ({anti_spoof})"
+                auth_matches.append({"if": cond, "then": "false"})
+        elif wildcard_domains and mailboxes is None:
+            # Safe fallback if caller didn't pass mailboxes: allow only domain catchall_target accounts
+            ca_emails = sorted({_q(d.get("catchall_target") or "") for d in domains if d.get("catchall_target")})
+            if ca_emails:
+                ca_cond = " || ".join(f"authenticated_as == '{e}'" for e in ca_emails)
+                dom_cond = " || ".join(
+                    f"sender_domain == '{dom}' || ends_with(sender_domain, '.{dom}')" for dom in wildcard_domains
+                )
+                auth_matches.append({"if": f"({ca_cond}) && ({dom_cond})", "then": "false"})
+
         # Allow plain/login SASL on submission ports AND internal Docker bridge for WildMail backend
         auth_update = {
             "mustMatchSender": {"match": {str(i): m for i, m in enumerate(auth_matches)}, "else": "true"},
@@ -531,7 +580,7 @@ class StalwartClient:
         # 3. DATA dkimSignDomain: sign any subdomain using its managed base domain DKIM key
         dkim_matches = []
         for d in domains:
-            dom = d["domain"].lower()
+            dom = _q(d["domain"])
             dkim_matches.append(
                 {
                     "if": f"!is_empty(authenticated_as) && (sender_domain == '{dom}' || ends_with(sender_domain, '.{dom}'))",

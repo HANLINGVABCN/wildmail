@@ -21,18 +21,42 @@ import cloudflare_dns as cfdns
 import db
 from ai_api import build_ai_router
 from invites import build_invite_router, count_pending_applications
+from security import (
+    build_content_disposition,
+    get_client_ip,
+    is_https_request,
+    limiter,
+    safe_attachment_media_type,
+)
 from stalwart import STALWART_URL, StalwartClient, StalwartError
 
 
-app = FastAPI(title="WildMail — 全中文开箱即用泛子域自建邮局", version="1.2.0")
+_ENABLE_DOCS = os.getenv("WILDMAIL_ENABLE_DOCS", "").strip().lower() in ("1", "true", "yes")
+app = FastAPI(
+    title="WildMail — 全中文开箱即用泛子域自建邮局",
+    version="1.2.0",
+    docs_url="/docs" if _ENABLE_DOCS else None,
+    redoc_url="/redoc" if _ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if _ENABLE_DOCS else None,
+)
 stalwart = StalwartClient()
 app.include_router(build_ai_router(stalwart))
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
+
+
 @app.on_event("startup")
-def on_startup() -> None:
+async def on_startup() -> None:
     db.init_db()
     env_user = os.getenv("WILDMAIL_ADMIN_USER", "").strip()
     env_pass = os.getenv("WILDMAIL_ADMIN_PASS", "")
@@ -49,6 +73,14 @@ def on_startup() -> None:
                 db.set_setting("totp_enabled", False)
     elif disable_2fa and db.get_setting("admin_username"):
         db.set_setting("totp_enabled", False)
+
+    # Best-effort sync of role-scoped Stalwart SMTP rules on startup
+    try:
+        doms = _get_all_domains()
+        if doms and await stalwart.is_bootstrapped():
+            await stalwart.sync_wildcard_rules(doms, _get_all_mailboxes())
+    except Exception:
+        pass
 
 
 # ---------------- Helpers ----------------
@@ -364,7 +396,7 @@ class SetupAdminReq(BaseModel):
 
 
 @app.post("/api/setup/admin")
-async def setup_admin(req: SetupAdminReq, response: Response) -> dict[str, Any]:
+async def setup_admin(req: SetupAdminReq, request: Request, response: Response) -> dict[str, Any]:
     if db.get_setting("admin_username"):
         raise HTTPException(status_code=400, detail="管理员已初始化，请直接登录")
     uname = req.username.strip()
@@ -378,7 +410,14 @@ async def setup_admin(req: SetupAdminReq, response: Response) -> dict[str, Any]:
     db.set_setting("totp_enabled", False)
 
     token = db.create_session(uname, pending_2fa=False)
-    response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+    response.set_cookie(
+        "wildmail_session",
+        token,
+        httponly=True,
+        secure=is_https_request(request),
+        samesite="lax",
+        max_age=86400 * 7,
+    )
 
     uri = pyotp.TOTP(totp_secret).provisioning_uri(name=uname, issuer_name="WildMail")
     return {
@@ -427,8 +466,9 @@ async def disable_2fa(req: CodeReq, sess: dict = Depends(_require_super_admin)) 
     if not pyotp.TOTP(secret).verify(re.sub(r"\s+", "", req.code), valid_window=1):
         raise HTTPException(status_code=400, detail="验证码错误")
     db.set_setting("totp_enabled", False)
-    # Rotate secret for next time
+    # Rotate secret for next time and revoke other panel admin sessions
     db.set_secret_setting("totp_secret", pyotp.random_base32())
+    db.delete_other_panel_admin_sessions(keep_token=sess.get("token", ""))
     return {"ok": True, "totp_enabled": False}
 
 
@@ -445,6 +485,7 @@ async def change_admin_password(req: ChangePasswordReq, sess: dict = Depends(_re
     if len(req.new_password) < 6:
         raise HTTPException(status_code=400, detail="新密码至少需要 6 位")
     db.set_setting("admin_password_hash", db.hash_password(req.new_password))
+    db.delete_other_panel_admin_sessions(keep_token=sess.get("token", ""))
     return {"ok": True}
 
 
@@ -483,16 +524,25 @@ class LoginReq(BaseModel):
 
 
 @app.post("/api/auth/login")
-async def login(req: LoginReq, response: Response) -> dict[str, Any]:
+async def login(req: LoginReq, request: Request, response: Response) -> dict[str, Any]:
     ident = req.username.strip()
+    ip = get_client_ip(request)
+    ident_key = f"{ip}:{ident.lower()}"
+    limiter.check_not_locked("login_ip", ip, limit=20, window_sec=900, detail="登录失败次数过多")
+    limiter.check_not_locked("login_pair", ident_key, limit=5, window_sec=900, detail="该账号连续登录失败次数过多")
+
     stored_user = db.get_setting("admin_username", "")
     stored_hash = db.get_setting("admin_password_hash", "")
+    use_secure = is_https_request(request)
 
     # 1. Panel super-admin login (account + password + optional 2FA)
     if stored_user and ident == stored_user and db.verify_password(req.password, stored_hash):
+        limiter.clear("login_pair", ident_key)
         totp_enabled = bool(db.get_setting("totp_enabled", False))
         token = db.create_session(stored_user, pending_2fa=totp_enabled, role="super_admin", mailbox_email="")
-        response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+        response.set_cookie(
+            "wildmail_session", token, httponly=True, secure=use_secure, samesite="lax", max_age=86400 * 7
+        )
         return {
             "ok": True,
             "pending_2fa": totp_enabled,
@@ -506,9 +556,12 @@ async def login(req: LoginReq, response: Response) -> dict[str, Any]:
     if mb:
         mb_pass = db.decrypt_str(mb["password_enc"])
         if mb_pass and secrets.compare_digest(req.password, mb_pass):
+            limiter.clear("login_pair", ident_key)
             role = db.normalize_role(mb.get("role"), mb.get("is_admin"))
             token = db.create_session(mb["email"], pending_2fa=False, role=role, mailbox_email=mb["email"])
-            response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+            response.set_cookie(
+                "wildmail_session", token, httponly=True, secure=use_secure, samesite="lax", max_age=86400 * 7
+            )
             return {
                 "ok": True,
                 "pending_2fa": False,
@@ -518,17 +571,28 @@ async def login(req: LoginReq, response: Response) -> dict[str, Any]:
                 "login_type": "super_admin_mailbox" if role == "super_admin" else "mailbox",
             }
 
+    limiter.record_failure("login_ip", ip)
+    limiter.record_failure("login_pair", ident_key)
     raise HTTPException(status_code=401, detail="账号或密码错误")
 
 
 @app.post("/api/auth/verify-2fa")
-async def verify_login_2fa(req: CodeReq, wildmail_session: Optional[str] = Cookie(default=None)) -> dict[str, Any]:
+async def verify_login_2fa(
+    req: CodeReq, request: Request, wildmail_session: Optional[str] = Cookie(default=None)
+) -> dict[str, Any]:
+    ip = get_client_ip(request)
+    limiter.check_not_locked("2fa_ip", ip, limit=15, window_sec=600, detail="2FA 验证失败次数过多")
     sess = db.get_session(wildmail_session or "")
     if not sess:
         raise HTTPException(status_code=401, detail="会话已过期，请重新登录")
+    tok_key = sess["token"]
+    limiter.check_not_locked("2fa_tok", tok_key, limit=5, window_sec=600, detail="2FA 验证连续失败，请重新登录")
     secret = db.get_secret_setting("totp_secret", "")
     if not pyotp.TOTP(secret).verify(re.sub(r"\s+", "", req.code), valid_window=1):
+        limiter.record_failure("2fa_ip", ip)
+        limiter.record_failure("2fa_tok", tok_key)
         raise HTTPException(status_code=400, detail="二次验证码不正确")
+    limiter.clear("2fa_tok", tok_key)
     db.promote_session(sess["token"])
     return {"ok": True}
 
@@ -762,8 +826,8 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
         conn.commit()
         conn.close()
 
-        # Sync Stalwart wildcard receive/send/DKIM rules across all domains
-        rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains())
+        # Sync Stalwart wildcard receive/send/DKIM rules across all domains & mailbox roles
+        rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
 
         # Apply forwarding if requested
         fwd_res = None
@@ -828,7 +892,7 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
         conn.commit()
         conn.close()
 
-        rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains())
+        rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
 
         # Only sync forwarding on catch-all target mailbox when forwarding fields were explicitly updated
         fwd_res = None
@@ -871,7 +935,7 @@ async def api_delete_domain(domain: str, sess: dict = Depends(_require_super_adm
         conn.execute("DELETE FROM mailboxes WHERE domain = ?", (row["domain"],))
         conn.commit()
         conn.close()
-        await stalwart.sync_wildcard_rules(_get_all_domains())
+        await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
         return {"ok": True}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1080,6 +1144,10 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
         conn.close()
         if req.forward_enabled and req.forward_to.strip():
             await stalwart.set_user_forwarding(email_addr, req.password, True, req.forward_to.strip(), req.forward_keep_copy)
+        try:
+            await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
+        except Exception:
+            pass
         return {"ok": True, "email": email_addr, "role": target_role}
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1150,6 +1218,11 @@ async def api_update_mailbox(email_addr: str, req: UpdateMailboxReq, sess: dict 
         conn.close()
         if (old_role != new_role) or pass_changed:
             db.delete_sessions_for_mailbox(mb["email"])
+        if old_role != new_role:
+            try:
+                await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
+            except Exception:
+                pass
         return {"ok": True, "role": new_role, "is_admin": bool(new_is_admin)}
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -1178,6 +1251,10 @@ async def api_delete_mailbox(email_addr: str, sess: dict = Depends(_require_admi
     conn.execute("DELETE FROM mailboxes WHERE email = ?", (mb["email"],))
     conn.commit()
     conn.close()
+    try:
+        await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
+    except Exception:
+        pass
     return {"ok": True}
 
 
@@ -1623,19 +1700,38 @@ async def webmail_empty_folder(req: EmptyFolderReq, sess: dict = Depends(_requir
 async def webmail_blob(
     blob_id: str,
     mailbox_email: str = "",
+    msg_id: str = "",
     name: str = "attachment",
     type: str = "application/octet-stream",
     sess: dict = Depends(_require_session),
 ) -> Response:
-    mb, _ = _resolve_scoped_mailbox(sess, mailbox_email)
+    mb, is_shared_ca = _resolve_scoped_mailbox(sess, mailbox_email)
     pwd = db.decrypt_str(mb["password_enc"])
     try:
+        if is_shared_ca:
+            if not msg_id.strip():
+                raise HTTPException(status_code=403, detail="特权用户下载泛子域附件需提供所属邮件 ID")
+            detail = await _ensure_privileged_catchall_msg_allowed(mb, pwd, msg_id.strip())
+            allowed_blobs: set[str] = set()
+            for part_list_key in ("attachments", "textBody", "htmlBody"):
+                for p in (detail.get(part_list_key) or []):
+                    if isinstance(p, dict) and p.get("blobId"):
+                        allowed_blobs.add(str(p["blobId"]))
+            if blob_id not in allowed_blobs:
+                raise HTTPException(status_code=403, detail="该附件不属于当前邮件，拒绝访问")
+
         content, ctype = await stalwart.download_blob(mb["email"], pwd, blob_id, name=name, content_type=type)
+        safe_mime = safe_attachment_media_type(ctype or type)
         return Response(
             content=content,
-            media_type=ctype,
-            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+            media_type=safe_mime,
+            headers={
+                "Content-Disposition": build_content_disposition(name),
+                "X-Content-Type-Options": "nosniff",
+            },
         )
+    except HTTPException:
+        raise
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))
 

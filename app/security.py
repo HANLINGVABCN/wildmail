@@ -1,0 +1,158 @@
+import ipaddress
+import re
+import threading
+import time
+from collections import defaultdict, deque
+from typing import Optional
+from urllib.parse import quote
+
+from fastapi import HTTPException, Request
+
+
+def _is_trusted_proxy_ip(host: str) -> bool:
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host.strip())
+        return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+    except ValueError:
+        return host.strip().lower() in ("localhost",)
+
+
+def get_client_ip(request: Request) -> str:
+    """Return real client IP; only trust X-Forwarded-For / X-Real-IP when peer is a local/private reverse proxy."""
+    peer = request.client.host if request.client else ""
+    if _is_trusted_proxy_ip(peer):
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first[:64]
+        xri = (request.headers.get("x-real-ip") or "").strip()
+        if xri:
+            return xri[:64]
+    return (peer or "unknown")[:64]
+
+
+def is_https_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    peer = request.client.host if request.client else ""
+    if _is_trusted_proxy_ip(peer):
+        proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if proto == "https":
+            return True
+    return False
+
+
+class SlidingWindowLimiter:
+    """Lightweight thread-safe in-memory sliding-window rate limiter & failure lockout tracker."""
+
+    def __init__(self, max_keys: int = 10000) -> None:
+        self._lock = threading.Lock()
+        self._hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._max_keys = max_keys
+        self._last_gc = time.monotonic()
+
+    def _gc_locked(self, now: float, max_age: float = 7200.0) -> None:
+        if len(self._hits) < self._max_keys and (now - self._last_gc) < 300.0:
+            return
+        self._last_gc = now
+        dead = []
+        for k, dq in self._hits.items():
+            while dq and (now - dq[0]) > max_age:
+                dq.popleft()
+            if not dq:
+                dead.append(k)
+        for k in dead:
+            self._hits.pop(k, None)
+
+    def _prune_key_locked(self, bucket: str, key: str, now: float, window_sec: float) -> deque[float]:
+        dq = self._hits[(bucket, key)]
+        cutoff = now - window_sec
+        while dq and dq[0] < cutoff:
+            dq.popleft()
+        return dq
+
+    def check_and_hit(
+        self,
+        bucket: str,
+        key: str,
+        limit: int,
+        window_sec: float,
+        detail: str = "请求过于频繁，请稍后再试",
+    ) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._gc_locked(now)
+            dq = self._prune_key_locked(bucket, key, now, window_sec)
+            if len(dq) >= limit:
+                retry = max(1, int(window_sec - (now - dq[0])))
+                raise HTTPException(status_code=429, detail=f"{detail}（约 {retry} 秒后重试）")
+            dq.append(now)
+
+    def check_not_locked(
+        self,
+        bucket: str,
+        key: str,
+        limit: int,
+        window_sec: float,
+        detail: str = "尝试次数过多，请稍后再试",
+    ) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._gc_locked(now)
+            dq = self._prune_key_locked(bucket, key, now, window_sec)
+            if len(dq) >= limit:
+                retry = max(1, int(window_sec - (now - dq[0])))
+                mins = max(1, (retry + 59) // 60)
+                raise HTTPException(status_code=429, detail=f"{detail}（请约 {mins} 分钟后再试）")
+
+    def record_failure(self, bucket: str, key: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._gc_locked(now)
+            self._hits[(bucket, key)].append(now)
+
+    def clear(self, bucket: str, key: str) -> None:
+        with self._lock:
+            self._hits.pop((bucket, key), None)
+
+
+limiter = SlidingWindowLimiter()
+
+
+_DANGEROUS_DOWNLOAD_MIMES = {
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "text/javascript",
+    "application/javascript",
+    "application/x-javascript",
+    "text/xml",
+    "application/xml",
+}
+
+
+def sanitize_download_filename(name: Optional[str]) -> str:
+    raw = (name or "attachment").replace("\\", "/").split("/")[-1]
+    cleaned = re.sub(r'[\x00-\x1f\x7f"<>:|?*]', "_", raw).strip(" .")
+    if not cleaned:
+        cleaned = "attachment"
+    return cleaned[:180]
+
+
+def build_content_disposition(filename: Optional[str]) -> str:
+    safe = sanitize_download_filename(filename)
+    ascii_fallback = re.sub(r"[^A-Za-z0-9._-]", "_", safe) or "attachment"
+    encoded = quote(safe, safe="")
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+
+
+def safe_attachment_media_type(ctype: Optional[str]) -> str:
+    base = (ctype or "application/octet-stream").split(";", 1)[0].strip().lower()
+    if not base or "/" not in base or base in _DANGEROUS_DOWNLOAD_MIMES:
+        return "application/octet-stream"
+    if not re.match(r"^[a-z0-9.+-]+/[a-z0-9.+-]+$", base):
+        return "application/octet-stream"
+    return base

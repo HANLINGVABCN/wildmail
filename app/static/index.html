@@ -1334,6 +1334,15 @@ function copyText(txt) {
   });
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function escJs(s) {
+  return esc(String(s ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029'));
+}
 function fmtDate(iso) { if (!iso) return ''; try { return new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } }
 function fmtAddrList(arr) { return (arr && arr.length) ? arr.map(a => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') : ''; }
 const ROLE_META = {
@@ -1853,13 +1862,13 @@ function renderMailList() {
           : (toAddr ? `收: ${toAddr}` : (m._domain || '')))
       : '';
     const isAct = S.activeMsg && S.activeMsg.id === m.id && (S.activeMsg._mailbox_email || '') === mbEmail;
-    return `<div class="wm-row ${unread?'unread':''} ${isAct?'active':''}" onclick="openMessage('${esc(m.id)}','${esc(mbEmail)}')">
+    return `<div class="wm-row ${unread?'unread':''} ${isAct?'active':''}" onclick="openMessage('${escJs(m.id)}','${escJs(mbEmail)}')">
       <div class="wm-avatar" style="${avatarStyle(primaryLine)}">${esc(avatarInitial(primaryLine))}</div>
       <div class="wm-row-content">
         <div class="wm-row-top">
           <span style="display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${unread?'font-weight:700;color:#0f172a;':'color:#334155;font-weight:500;'}">${unread?'<span class="unread-dot"></span>':''}${esc(primaryLine)}</span>
           <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-            <span class="star-btn ${starred?'on':''}" onclick="event.stopPropagation();msgAction('${esc(m.id)}','${esc(mbEmail)}',{flagged:${!starred}})">★</span>
+            <span class="star-btn ${starred?'on':''}" onclick="event.stopPropagation();msgAction('${escJs(m.id)}','${escJs(mbEmail)}',{flagged:${!starred}})">★</span>
             ${esc(fmtDate(m.receivedAt))}
           </span>
         </div>
@@ -1913,26 +1922,27 @@ function renderMessageDetail(m) {
   let htmlBody = '', textBody = ''; const bv = m.bodyValues || {};
   for (const p of (m.htmlBody || [])) { if (bv[p.partId]) htmlBody += bv[p.partId].value; }
   for (const p of (m.textBody || [])) { if (bv[p.partId]) textBody += bv[p.partId].value; }
-  const attsHtml = (m.attachments || []).map(a => `<a href="/api/webmail/blob/${encodeURIComponent(a.blobId)}?mailbox_email=${encodeURIComponent(mbEmail)}&name=${encodeURIComponent(a.name||'file')}&type=${encodeURIComponent(a.type||'application/octet-stream')}" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:4px 10px;background:#f1f5f9;border-radius:7px;text-decoration:none;color:var(--text);font-size:12px;margin:4px 6px 0 0;">📎 ${esc(a.name||'附件')} (${Math.ceil((a.size||0)/1024)}KB)</a>`).join('');
+  const attsHtml = (m.attachments || []).map(a => `<a href="/api/webmail/blob/${encodeURIComponent(a.blobId)}?mailbox_email=${encodeURIComponent(mbEmail)}&msg_id=${encodeURIComponent(m.id||'')}&name=${encodeURIComponent(a.name||'file')}&type=${encodeURIComponent(a.type||'application/octet-stream')}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:4px;padding:4px 10px;background:#f1f5f9;border-radius:7px;text-decoration:none;color:var(--text);font-size:12px;margin:4px 6px 0 0;">📎 ${esc(a.name||'附件')} (${Math.ceil((a.size||0)/1024)}KB)</a>`).join('');
 
   const replyBtnText = canWildcardSend() ? '↩️ 用原地址回复' : '↩️ 回复';
   const senderLabel = (m.from && m.from[0]) ? (m.from[0].name || m.from[0].email) : '?';
+  const midJs = escJs(m.id), mbJs = escJs(mbEmail);
   pane.innerHTML = `
     <div class="wm-mobile-back">
       <button class="btn-sm" onclick="closeMobileReading()">← 返回邮件列表</button>
-      <button class="btn-primary btn-sm" onclick="replyCurrentMsg('${esc(origTo)}','${esc(replyTarget)}')">↩️ 回复</button>
+      <button class="btn-primary btn-sm" onclick="replyCurrentMsg()">↩️ 回复</button>
     </div>
     <div class="wm-detail-head">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
         <h3 style="margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;">${esc(m.subject||'(无主题)')}</h3>
         <div class="row-inline" style="gap:6px;">
-          <button class="btn-primary btn-sm" onclick="replyCurrentMsg('${esc(origTo)}','${esc(replyTarget)}')">${replyBtnText}</button>
-          <button class="btn-sm" onclick="forwardCurrentMsg('${esc(origTo)}')">➡️ 转发</button>
-          <button class="btn-sm" onclick="msgAction('${esc(m.id)}','${esc(mbEmail)}',{flagged:${!starred}})">${starred?'★ 取消星标':'☆ 星标'}</button>
-          <button class="btn-sm" onclick="msgAction('${esc(m.id)}','${esc(mbEmail)}',{seen:false})">✉️ 标未读</button>
-          ${S.activeFolderRole==='junk' ? `<button class="btn-success btn-sm" onclick="msgAction('${esc(m.id)}','${esc(mbEmail)}',{move_to_role:'inbox'})">📥 移回收件箱</button>` : ''}
-          ${S.activeFolderRole!=='trash' ? `<button class="btn-sm" onclick="msgAction('${esc(m.id)}','${esc(mbEmail)}',{move_to_role:'trash'})">🗑️ 回收站</button>` : ''}
-          <button class="btn-danger btn-sm" onclick="msgAction('${esc(m.id)}','${esc(mbEmail)}',{destroy:true})">彻底删除</button>
+          <button class="btn-primary btn-sm" onclick="replyCurrentMsg()">${replyBtnText}</button>
+          <button class="btn-sm" onclick="forwardCurrentMsg()">➡️ 转发</button>
+          <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{flagged:${!starred}})">${starred?'★ 取消星标':'☆ 星标'}</button>
+          <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{seen:false})">✉️ 标未读</button>
+          ${S.activeFolderRole==='junk' ? `<button class="btn-success btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'inbox'})">📥 移回收件箱</button>` : ''}
+          ${S.activeFolderRole!=='trash' ? `<button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'trash'})">🗑️ 回收站</button>` : ''}
+          <button class="btn-danger btn-sm" onclick="msgAction('${midJs}','${mbJs}',{destroy:true})">彻底删除</button>
         </div>
       </div>
       <div style="display:flex;align-items:flex-start;gap:12px;">
@@ -1954,7 +1964,11 @@ function renderMessageDetail(m) {
     const iframe = document.createElement('iframe');
     iframe.className = 'wm-iframe';
     iframe.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
-    iframe.srcdoc = htmlBody;
+    iframe.setAttribute('referrerpolicy', 'no-referrer');
+    const cspMeta = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: cid: https: http:; style-src \'unsafe-inline\' https: http:; font-src data: https: http:; base-uri \'none\'; form-action \'none\';">';
+    iframe.srcdoc = /<head[\s>]/i.test(htmlBody)
+      ? htmlBody.replace(/<head([^>]*)>/i, `<head$1>${cspMeta}`)
+      : `<!doctype html><html><head><meta charset="utf-8">${cspMeta}</head><body>${htmlBody}</body></html>`;
     iframe.onload = () => {
       try {
         const h = iframe.contentDocument.documentElement.scrollHeight;
@@ -2103,8 +2117,11 @@ function openCompose(preset={}) {
   }, 50);
 }
 
-function replyCurrentMsg(origTo, replyTarget) {
+function replyCurrentMsg() {
   const m = S.activeMsg || {}, bv = m.bodyValues || {};
+  const mbEmail = m._mailbox_email || '';
+  const origTo = (m.to && m.to[0] && m.to[0].email) ? m.to[0].email : mbEmail;
+  const replyTarget = (m.replyTo && m.replyTo[0] && m.replyTo[0].email) ? m.replyTo[0].email : ((m.from && m.from[0]) ? m.from[0].email : '');
   let text = '';
   for (const p of (m.textBody || [])) { if (bv[p.partId]) text += bv[p.partId].value; }
   const subj = (m.subject || '').toLowerCase().startsWith('re:') ? m.subject : `Re: ${m.subject || ''}`;
@@ -2113,8 +2130,10 @@ function replyCurrentMsg(origTo, replyTarget) {
   openCompose({ from: origTo, to: replyTarget, subject: subj, body: quoted, inReplyTo: mid, references: mid });
 }
 
-function forwardCurrentMsg(origTo) {
+function forwardCurrentMsg() {
   const m = S.activeMsg || {}, bv = m.bodyValues || {};
+  const mbEmail = m._mailbox_email || '';
+  const origTo = (m.to && m.to[0] && m.to[0].email) ? m.to[0].email : mbEmail;
   let text = '';
   for (const p of (m.textBody || [])) { if (bv[p.partId]) text += bv[p.partId].value; }
   const subj = (m.subject || '').toLowerCase().startsWith('fwd:') ? m.subject : `Fwd: ${m.subject || ''}`;
@@ -2368,7 +2387,7 @@ function renderCurrentDNSTable(records, verified=false) {
           </div>
           <div class="dns-kv-box">
             <div class="dns-kv-val">${esc(nameToFill)}</div>
-            <button class="btn-sm" onclick="copyText('${esc(nameToFill)}')">复制</button>
+            <button class="btn-sm" onclick="copyText('${escJs(nameToFill)}')">复制</button>
           </div>
           ${r.fqdn && r.fqdn !== nameToFill ? `<div class="muted" style="font-size:11.5px;margin-top:4px;">完整域名：<code>${esc(r.fqdn)}</code></div>` : ''}
         </div>
@@ -2378,7 +2397,7 @@ function renderCurrentDNSTable(records, verified=false) {
           </div>
           <div class="dns-kv-box">
             <div class="dns-kv-val">${esc(r.content)}</div>
-            <button class="btn-sm" onclick="copyText('${esc(r.content)}')">复制</button>
+            <button class="btn-sm" onclick="copyText('${escJs(r.content)}')">复制</button>
           </div>
         </div>
       </div>
@@ -2992,8 +3011,8 @@ function renderInvitesList() {
             </div>
           </div>
           ${a.status === 'pending' ? `<div class="row-inline" style="gap:6px;flex-shrink:0;">
-            <button class="btn-success btn-sm" onclick="approveApplication('${esc(a.id)}','${esc(a.desired_email)}')">✅ 同意开通</button>
-            <button class="btn-danger btn-sm" onclick="rejectApplication('${esc(a.id)}','${esc(a.desired_email)}')">❌ 拒绝</button>
+            <button class="btn-success btn-sm" onclick="approveApplication('${escJs(a.id)}','${escJs(a.desired_email)}')">✅ 同意开通</button>
+            <button class="btn-danger btn-sm" onclick="rejectApplication('${escJs(a.id)}','${escJs(a.desired_email)}')">❌ 拒绝</button>
           </div>` : ''}
         </div>`).join('')
       : '<div class="muted" style="font-size:12.5px;padding:4px 2px;">该邀请码下暂无申请或注册记录</div>';

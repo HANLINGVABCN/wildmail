@@ -228,6 +228,10 @@ def init_db() -> None:
     )
     conn.commit()
     conn.close()
+    try:
+        os.chmod(DB_PATH, 0o600)
+    except OSError:
+        pass
 
 
 def get_setting(key: str, default: Any = None) -> Any:
@@ -316,6 +320,19 @@ def delete_sessions_for_mailbox(email_addr: str) -> None:
         return
     conn = get_conn()
     conn.execute("DELETE FROM sessions WHERE LOWER(mailbox_email) = ?", (addr,))
+    conn.commit()
+    conn.close()
+
+
+def delete_other_panel_admin_sessions(keep_token: str = "") -> None:
+    conn = get_conn()
+    if keep_token:
+        conn.execute(
+            "DELETE FROM sessions WHERE (mailbox_email IS NULL OR mailbox_email = '') AND token != ?",
+            (keep_token,),
+        )
+    else:
+        conn.execute("DELETE FROM sessions WHERE (mailbox_email IS NULL OR mailbox_email = '')")
     conn.commit()
     conn.close()
 

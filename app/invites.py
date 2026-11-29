@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 import db
+from security import get_client_ip, is_https_request, limiter
 from stalwart import StalwartClient, StalwartError
 
 
@@ -172,6 +173,14 @@ async def _provision_ordinary_mailbox(
     )
     conn.commit()
     conn.close()
+    # Best-effort sync Stalwart SMTP anti-spoof rules so privileged users cannot spoof this new mailbox
+    try:
+        c2 = db.get_conn()
+        all_mbs = [dict(r) for r in c2.execute("SELECT * FROM mailboxes ORDER BY created_at ASC").fetchall()]
+        c2.close()
+        await stalwart.sync_wildcard_rules(_get_all_domains(), all_mbs)
+    except Exception:
+        pass
 
 
 async def _try_send_system_mail(
@@ -245,7 +254,9 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
     # ---------------- Public Registration Endpoints ----------------
 
     @router.post("/api/public/invite/check")
-    async def public_check_invite(req: CheckInviteReq) -> dict[str, Any]:
+    async def public_check_invite(req: CheckInviteReq, request: Request) -> dict[str, Any]:
+        ip = get_client_ip(request)
+        limiter.check_and_hit("invite_check_ip", ip, limit=15, window_sec=60, detail="邀请码验证过于频繁")
         inv = _validate_invite_usable(_get_invite_by_code(req.code))
         allowed = _get_allowed_domains(inv)
         max_uses = int(inv.get("max_uses") or 0)
@@ -261,10 +272,13 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         }
 
     @router.post("/api/public/register/send-code")
-    async def public_send_verify_code(req: SendRegCodeReq) -> dict[str, Any]:
+    async def public_send_verify_code(req: SendRegCodeReq, request: Request) -> dict[str, Any]:
+        ip = get_client_ip(request)
+        limiter.check_and_hit("reg_code_ip", ip, limit=5, window_sec=3600, detail="当前 IP 发送验证码次数过多")
         inv = _validate_invite_usable(_get_invite_by_code(req.code))
         if int(inv["level"]) != 2:
             raise HTTPException(status_code=400, detail="一级邀请码无需发送验证码，直接提交申请等待管理员审核即可")
+        limiter.check_and_hit("reg_code_inv", inv["id"], limit=20, window_sec=3600, detail="该邀请码短期内发码次数过多")
         _, desired, dom_row = _validate_desired_mailbox(req.localpart, req.domain, inv)
         contact = (req.contact_email or "").strip().lower()
         if not EMAIL_RE.match(contact):
@@ -323,6 +337,8 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
 
     @router.post("/api/public/register/submit")
     async def public_register_submit(req: SubmitRegisterReq, request: Request, response: Response) -> dict[str, Any]:
+        client_ip = get_client_ip(request)
+        limiter.check_and_hit("reg_submit_ip", client_ip, limit=10, window_sec=3600, detail="当前 IP 提交注册次数过多")
         inv = _validate_invite_usable(_get_invite_by_code(req.code))
         level = int(inv["level"])
         lp, desired, dom_row = _validate_desired_mailbox(req.localpart, req.domain, inv)
@@ -334,9 +350,6 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         if contact and not EMAIL_RE.match(contact):
             raise HTTPException(status_code=400, detail="联系邮箱格式无效")
         reason = (req.reason or "").strip()[:500]
-        client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
-            request.client.host if request.client else ""
-        )
         now = int(time.time())
         app_id = secrets.token_hex(8)
 
@@ -438,6 +451,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         except StalwartError as e:
             raise HTTPException(status_code=500, detail=f"创建邮箱失败：{e}")
 
+        # Record under invite without retaining password_enc once provisioned
         conn = db.get_conn()
         conn.execute(
             """
@@ -445,7 +459,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
                 id, invite_id, invite_code, invite_level, desired_email, domain,
                 display_name, password_enc, contact_email, reason, status,
                 review_note, reviewed_by, reviewed_at, client_ip, created_at
-            ) VALUES (?, ?, ?, 2, ?, ?, ?, ?, ?, ?, 'auto_approved', '二级邀请码验证自动开通', 'system', ?, ?, ?)
+            ) VALUES (?, ?, ?, 2, ?, ?, ?, '', ?, ?, 'auto_approved', '二级邀请码验证自动开通', 'system', ?, ?, ?)
             """,
             (
                 app_id,
@@ -454,7 +468,6 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
                 desired,
                 dom_row["domain"],
                 display_name,
-                db.encrypt_str(password),
                 contact,
                 reason,
                 now,
@@ -468,7 +481,14 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
 
         # Auto-login as isolated ordinary user mailbox
         token = db.create_session(desired, pending_2fa=False, role="user", mailbox_email=desired)
-        response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
+        response.set_cookie(
+            "wildmail_session",
+            token,
+            httponly=True,
+            secure=is_https_request(request),
+            samesite="lax",
+            max_age=86400 * 7,
+        )
 
         return {
             "ok": True,
@@ -619,7 +639,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         conn.execute(
             """
             UPDATE registration_applications
-            SET status = 'approved', review_note = ?, reviewed_by = ?, reviewed_at = ?
+            SET status = 'approved', password_enc = '', review_note = ?, reviewed_by = ?, reviewed_at = ?
             WHERE id = ?
             """,
             ((req.review_note or "").strip()[:300], sess.get("username") or "admin", now, app_id),
@@ -666,7 +686,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         conn.execute(
             """
             UPDATE registration_applications
-            SET status = 'rejected', review_note = ?, reviewed_by = ?, reviewed_at = ?
+            SET status = 'rejected', password_enc = '', review_note = ?, reviewed_by = ?, reviewed_at = ?
             WHERE id = ?
             """,
             (note, sess.get("username") or "admin", now, app_id),
