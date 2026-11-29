@@ -1,10 +1,10 @@
 # WildMail — 全中文开箱即用泛子域自建邮局
 
-基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），开箱即用。
+基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），无需下载源码，直接拉镜像启动。
 
 ---
 
-## 部署步骤（Docker Compose 编排）
+## 部署步骤（Docker Compose 纯镜像编排）
 
 ### 第 1 步：安装 Docker（已安装可跳过）
 
@@ -13,22 +13,14 @@ curl -fsSL https://get.docker.com | sh
 systemctl enable --now docker
 ```
 
-### 第 2 步：把项目放到 `/opt/wildmail`
+### 第 2 步：创建目录并编写 `docker-compose.yml`
 
 ```bash
-git clone https://github.com/HANLINGVABCN/wildmail.git /opt/wildmail
-cd /opt/wildmail
-```
-
-> 也可以直接用 SFTP 把项目文件夹上传到 `/opt/wildmail`，再执行 `cd /opt/wildmail`。
-
-### 第 3 步：编辑 `docker-compose.yml` 填账号和密码
-
-```bash
+mkdir -p /opt/wildmail && cd /opt/wildmail
 nano docker-compose.yml
 ```
 
-在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你的网页登录账号和密码（其他内部密钥与参数均有默认值，无需填写）：
+粘贴下面内容，在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你的网页登录账号和密码（其他内部密钥与参数均有默认值，无需填写）：
 
 ```yaml
 services:
@@ -52,7 +44,7 @@ services:
       - wildmail-net
 
   wildmail:
-    build: ./app
+    image: ghcr.io/hanlingvabcn/wildmail:latest
     container_name: wildmail-panel
     restart: unless-stopped
     depends_on:
@@ -81,29 +73,29 @@ networks:
 
 > 需要自定义内部密钥、多 IP 绑定、重置密码或关闭 2FA，请查看 👉 **[完整环境变量与高级配置说明](docs/ENV_REFERENCE.md)**。
 
-### 第 4 步：启动容器并检查状态
+### 第 3 步：拉取镜像并启动
 
 ```bash
 cd /opt/wildmail
-docker compose up -d --build
+docker compose up -d
 docker ps
 ```
 
 看到 `wildmail-stalwart` 和 `wildmail-panel` 两个容器状态都是 `Up` 即启动成功。
 
-### 第 5 步：反代访问并登录
+### 第 4 步：反代访问并登录
 
 - 在 Nginx / Caddy / 1Panel / 宝塔 中，将你的网页域名反向代理到 `http://127.0.0.1:8080`。
-- 浏览器打开你的网页域名，直接用第 3 步填的账号密码登录（如果两项都留空，首次打开会自动进入网页初始化向导）。
-- 如不想配反代、希望直接用 `http://<服务器IP>:8080` 访问，只需在第 3 步把 `"127.0.0.1:8080:3000"` 改成 `"8080:3000"`（或 `"80:3000"`），再执行一次 `docker compose up -d`。
+- 浏览器打开你的网页域名，直接用第 2 步填的账号密码登录（如果两项都留空，首次打开会自动进入网页初始化向导）。
+- 如不想配反代、希望直接用 `http://<服务器IP>:8080` 访问，只需在第 2 步把 `"127.0.0.1:8080:3000"` 改成 `"8080:3000"`（或 `"80:3000"`），再执行一次 `docker compose up -d`。
 
 ### 日常维护命令
 
 ```bash
 cd /opt/wildmail
 
-# 无损升级（保留全部邮件、账号与证书）
-git pull && docker compose up -d --build
+# 拉取最新镜像并无损升级（保留全部邮件、账号与证书）
+docker compose pull && docker compose up -d
 
 # 重启服务
 docker compose restart
@@ -122,7 +114,7 @@ docker compose logs -f --tail 100 stalwart
 
 ## 核心特性
 
-1. **预设账号直登 + 可选 2FA**：可在编排文件里直接预设管理员账号与密码，开箱直接登录；面板内可随时绑定/关闭 TOTP 2FA。
+1. **纯镜像编排 + 预设账号直登**：官方多架构镜像（`amd64` / `arm64`）开箱即跑，可在编排文件里预设管理员账号密码直接登录；面板内可随时绑定/关闭 TOTP 2FA。
 2. **服务器发信环境自动体检**：一键检测公网 IPv4、出站 25 端口、PTR 反向解析与常见黑名单。
 3. **极简域名列表 + 直观 DNS 卡片 + Cloudflare 一键同步**：
    - 域名列表一域一行，点选进入单域名管理页（收发规则与转发 / 直观 DNS 卡片与并发验证 / TLS 证书 / 邮箱账号）；

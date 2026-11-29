@@ -19,7 +19,7 @@ services:
       - wildmail-net
 
   wildmail:
-    build: ./app
+    image: ghcr.io/hanlingvabcn/wildmail:latest
     container_name: wildmail-panel
     restart: unless-stopped
     depends_on:
