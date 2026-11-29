@@ -74,6 +74,13 @@ async def on_startup() -> None:
     elif disable_2fa and db.get_setting("admin_username"):
         db.set_setting("totp_enabled", False)
 
+    if not db.get_setting("admin_username"):
+        print(
+            "[WildMail] 警告：尚未初始化管理员账号。网页端初始化已关闭，请在 docker-compose.yml 中配置 "
+            "WILDMAIL_ADMIN_USER（>=2位）与 WILDMAIL_ADMIN_PASS（>=6位）后重启容器，或运行 install.sh 交互式部署。",
+            flush=True,
+        )
+
     # Best-effort sync of role-scoped Stalwart SMTP rules on startup
     try:
         doms = _get_all_domains()
@@ -400,35 +407,10 @@ class SetupAdminReq(BaseModel):
 
 @app.post("/api/setup/admin")
 async def setup_admin(req: SetupAdminReq, request: Request, response: Response) -> dict[str, Any]:
-    if db.get_setting("admin_username"):
-        raise HTTPException(status_code=400, detail="管理员已初始化，请直接登录")
-    uname = req.username.strip()
-    if len(uname) < 2 or len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="用户名至少 2 位，密码至少 6 位")
-
-    totp_secret = pyotp.random_base32()
-    db.set_setting("admin_username", uname)
-    db.set_setting("admin_password_hash", db.hash_password(req.password))
-    db.set_secret_setting("totp_secret", totp_secret)
-    db.set_setting("totp_enabled", False)
-
-    token = db.create_session(uname, pending_2fa=False)
-    response.set_cookie(
-        "wildmail_session",
-        token,
-        httponly=True,
-        secure=is_https_request(request),
-        samesite="lax",
-        max_age=86400 * 7,
+    raise HTTPException(
+        status_code=403,
+        detail="已关闭网页端初始化管理员功能，请在部署时通过 install.sh 或环境变量 WILDMAIL_ADMIN_USER / WILDMAIL_ADMIN_PASS 设置管理员账号密码",
     )
-
-    uri = pyotp.TOTP(totp_secret).provisioning_uri(name=uname, issuer_name="WildMail")
-    return {
-        "ok": True,
-        "username": uname,
-        "totp_secret": totp_secret,
-        "totp_qr": _make_qr_data_url(uri),
-    }
 
 
 class CodeReq(BaseModel):

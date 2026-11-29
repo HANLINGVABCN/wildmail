@@ -27,11 +27,13 @@ services:
     depends_on:
       - stalwart
     environment:
-      - WILDMAIL_ADMIN_USER=
-      - WILDMAIL_ADMIN_PASS=
+      # 首次部署必填（网页端初始化已关闭）：
+      - WILDMAIL_ADMIN_USER=admin
+      - WILDMAIL_ADMIN_PASS=change-me-strong-password
       # 生产环境建议修改内部密码（需与上方 STALWART_RECOVERY_ADMIN 冒号后一致）：
       # - STALWART_ADMIN_PASS=wildmail-internal-admin-change-me
     ports:
+      # 仅本机监听 127.0.0.1（推荐反代）；如需公网 0.0.0.0 直连改为 "0.0.0.0:8080:3000"
       - "127.0.0.1:8080:3000"
     volumes:
       - panel-data:/data

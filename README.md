@@ -8,7 +8,7 @@
 
 ### 方法一：交互式一键安装（推荐，自动引导填账号、密码与端口）
 
-直接执行下面一条命令，脚本会自动检测/安装 Docker，并依次通过交互式提问引导你配置 **安装目录、镜像/源码模式、管理员账号、管理员密码（可留空走网页向导或自动生成强密码）、网页端口与监听方式（反代/直连）**，同时自动生成随机内部通信密钥并启动服务：
+直接执行下面一条命令，脚本会自动检测/安装 Docker，并依次通过交互式提问引导你配置 **安装目录、镜像/源码模式、管理员账号与密码（全新部署必填，支持自动生成 16 位强密码；检测到已部署则提示回车跳过保留原账号）、网页端口与监听方式（`127.0.0.1` 反代 / `0.0.0.0` 公网直连）**，同时自动生成随机内部通信密钥并启动服务：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh)
@@ -41,7 +41,7 @@ cd /opt/wildmail
 nano docker-compose.yml
 ```
 
-> 说明：仓库里已自带一份 `docker-compose.yml` 模板；打开后按需填写 `WILDMAIL_ADMIN_USER` / `WILDMAIL_ADMIN_PASS`（留空则首次打开网页进入初始化向导）以及网页端口（默认 `127.0.0.1:8080:3000` 供反代使用）。如果不想拉代码，也可以直接 `mkdir -p /opt/wildmail && cd /opt/wildmail && nano docker-compose.yml` 粘贴下方内容：
+> 说明：出于安全考虑，WildMail **已关闭网页端初始化管理员功能**，全新部署必须通过方法一脚本或在 `docker-compose.yml` 中设置 `WILDMAIL_ADMIN_USER`（至少 2 位）与 `WILDMAIL_ADMIN_PASS`（至少 6 位）；网页端口默认为 `127.0.0.1:8080:3000`（仅本机监听供反代）。如果不想拉代码，也可以直接 `mkdir -p /opt/wildmail && cd /opt/wildmail && nano docker-compose.yml` 粘贴下方内容：
 
 ```yaml
 services:
@@ -73,12 +73,12 @@ services:
     depends_on:
       - stalwart
     environment:
-      - WILDMAIL_ADMIN_USER=      # 填写网页管理员账号（至少 2 位，留空走网页向导）
-      - WILDMAIL_ADMIN_PASS=      # 填写网页管理员密码（至少 6 位，留空走网页向导）
+      - WILDMAIL_ADMIN_USER=admin                    # 首次部署必填：网页管理员账号（至少 2 位）
+      - WILDMAIL_ADMIN_PASS=change-me-strong-pass    # 首次部署必填：网页管理员密码（至少 6 位）
       # 生产环境建议修改内部密码（需与上方 STALWART_RECOVERY_ADMIN 冒号后一致）：
       # - STALWART_ADMIN_PASS=你的随机强密码
     ports:
-      - "127.0.0.1:8080:3000"     # 仅本机监听供 HTTPS 反代；如需 IP 直连改成 "8080:3000"
+      - "127.0.0.1:8080:3000"     # 仅本机监听 127.0.0.1 供 HTTPS 反代；如需公网 0.0.0.0 直连改成 "0.0.0.0:8080:3000"
     volumes:
       - panel-data:/data
     networks:
@@ -113,7 +113,7 @@ docker ps
 ### 访问面板与 HTTPS 反向代理
 
 - **生产环境强烈建议配置 HTTPS**：在 Nginx / Caddy / 1Panel / 宝塔 中将网页域名反代到 `http://127.0.0.1:<你设置的端口>`（默认 `8080`），并透传 `X-Forwarded-For` 与 `X-Forwarded-Proto` 请求头（WildMail 会自动识别反代 HTTPS 并开启 `Secure` Cookie）。
-- 浏览器打开你的网页域名登录；如未预设账号密码，首次访问会自动进入初始化向导并可绑定 TOTP 2FA。
+- 浏览器打开你的网页域名，使用部署时设置的管理员账号与密码登录；登录后可在 **「设置与安全」** 中绑定 TOTP 2FA 二次验证。
 
 ### 日常维护与无损升级
 

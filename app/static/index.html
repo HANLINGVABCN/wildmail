@@ -650,30 +650,15 @@
 <body>
 <div id="toast" class="toast hidden"></div>
 
-<!-- 1. INITIAL SETUP WIZARD -->
+<!-- 1. NOT INITIALIZED NOTICE (Web setup disabled for security) -->
 <div id="view-setup" class="auth-wrap hidden">
   <div class="auth-card">
-    <div class="brand">📮 WildMail 初始化向导</div>
-    <div class="subtitle">开箱即用 · 任意前缀与任意多级子域全收发自建邮局</div>
-    <div class="step-pills">
-      <div id="sp1" class="step-pill active">1. 管理员账号</div>
-      <div id="sp2" class="step-pill">2. 二次验证 (2FA)</div>
+    <div class="brand"><span class="brand-emblem">📮</span><span>WildMail 尚未配置管理员</span></div>
+    <div class="subtitle">出于安全考虑，已关闭网页端初始化管理员账号功能</div>
+    <div class="muted" style="line-height:1.7;margin:12px 0 18px;font-size:13px;">
+      请在服务器部署时通过 <code>install.sh</code> 交互式向导设置管理员账号密码，或在 <code>docker-compose.yml</code> 中配置环境变量 <code>WILDMAIL_ADMIN_USER</code>（至少 2 位）与 <code>WILDMAIL_ADMIN_PASS</code>（至少 6 位）后重启容器。
     </div>
-    <div id="setup-step-1">
-      <label class="field"><span>管理员用户名</span><input id="su-user" value="admin" placeholder="例如 admin" /></label>
-      <label class="field"><span>管理员密码（至少 6 位）</span><input id="su-pass" type="password" placeholder="设置强密码" /></label>
-      <label class="field"><span>确认密码</span><input id="su-pass2" type="password" placeholder="再次输入密码" onkeydown="if(event.key==='Enter')doSetupAdmin()" /></label>
-      <button class="btn-primary" style="width:100%" onclick="doSetupAdmin()">下一步：配置二次验证 →</button>
-    </div>
-    <div id="setup-step-2" class="hidden">
-      <div class="muted">请使用验证器应用（Google / Microsoft Authenticator / 1Password）扫描二维码：</div>
-      <div class="qr-box"><img id="su-qr" alt="2FA QR" /><div style="margin-top:8px;">手动密钥：<code id="su-secret"></code></div></div>
-      <label class="field"><span>输入 6 位动态验证码</span><input id="su-code" placeholder="例如 123456" maxlength="8" onkeydown="if(event.key==='Enter')doSetup2FA()" /></label>
-      <div class="row-inline">
-        <button class="btn-primary" style="flex:1" onclick="doSetup2FA()">验证并开启 2FA</button>
-        <button onclick="enterApp()">稍后开启</button>
-      </div>
-    </div>
+    <button class="btn-primary" style="width:100%" onclick="location.reload()">刷新状态</button>
   </div>
 </div>
 
@@ -1577,21 +1562,6 @@ async function boot() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
-async function doSetupAdmin() {
-  const username = document.getElementById('su-user').value.trim(), password = document.getElementById('su-pass').value;
-  if (password !== document.getElementById('su-pass2').value) return toast('两次输入的密码不一致', 'err');
-  try {
-    const r = await api('/api/setup/admin', { method: 'POST', body: JSON.stringify({ username, password }) });
-    document.getElementById('su-qr').src = r.totp_qr; document.getElementById('su-secret').textContent = r.totp_secret;
-    document.getElementById('sp1').className = 'step-pill done'; document.getElementById('sp2').className = 'step-pill active';
-    document.getElementById('setup-step-1').classList.add('hidden'); document.getElementById('setup-step-2').classList.remove('hidden');
-    toast('管理员账号创建成功，请扫码绑定 2FA');
-  } catch (e) { toast(e.message, 'err'); }
-}
-async function doSetup2FA() {
-  try { await api('/api/setup/enable-2fa', { method: 'POST', body: JSON.stringify({ code: document.getElementById('su-code').value.trim() }) }); toast('2FA 二次验证已启用'); await enterApp(); }
-  catch (e) { toast(e.message, 'err'); }
-}
 async function doLogin() {
   try {
     const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username: document.getElementById('lg-user').value.trim(), password: document.getElementById('lg-pass').value }) });

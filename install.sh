@@ -116,12 +116,12 @@ mkdir -p "$INSTALL_DIR"
 # - 若只是刚 git clone 下来的默认模板且尚未创建过容器，则直接按向导生成全新随机内部密码；
 # - 若已部署过，则保留原有内部通信密码避免与已有 stalwart 卷不一致。
 EXISTING_INTERNAL_PASS=""
+IS_REPO_TEMPLATE="0"
 if [ -f "$INSTALL_DIR/docker-compose.yml" ]; then
   HAS_STALWART_CONTAINER="0"
   if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'wildmail-stalwart'; then
     HAS_STALWART_CONTAINER="1"
   fi
-  IS_REPO_TEMPLATE="0"
   if grep -q 'wildmail-internal-admin-change-me' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null; then
     IS_REPO_TEMPLATE="1"
   fi
@@ -147,6 +147,30 @@ if [ -f "$INSTALL_DIR/docker-compose.yml" ]; then
       fi
       docker ps --format 'table {{.Names}}\t{{.Status}}'
       exit 0
+    fi
+  fi
+fi
+
+# 检测是否已部署过且存在管理员账号（用于第 3 步判断是否允许回车跳过）
+HAS_EXISTING_ADMIN="0"
+EXISTING_ADMIN_USER=""
+if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'wildmail-panel'; then
+  EXISTING_ADMIN_USER="$(docker exec wildmail-panel python3 -c "import db; db.init_db(); print(db.get_setting('admin_username') or '')" 2>/dev/null | tr -d '\r\n' || true)"
+  if [ -n "$EXISTING_ADMIN_USER" ]; then
+    HAS_EXISTING_ADMIN="1"
+  fi
+fi
+if [ "$HAS_EXISTING_ADMIN" = "0" ]; then
+  PROJ_NAME="$(basename "$INSTALL_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx 'wildmail-panel' \
+     || docker volume ls --format '{{.Name}}' 2>/dev/null | grep -qx "${PROJ_NAME}_panel-data"; then
+    HAS_EXISTING_ADMIN="1"
+  fi
+  if [ -f "$INSTALL_DIR/docker-compose.yml" ] && [ "$IS_REPO_TEMPLATE" = "0" ]; then
+    CFG_USER="$(grep -E 'WILDMAIL_ADMIN_USER' "$INSTALL_DIR/docker-compose.yml" 2>/dev/null | head -n1 | sed -E "s/.*WILDMAIL_ADMIN_USER[:=][[:space:]]*//; s/^['\"]//; s/['\"[:space:]]+$//" || true)"
+    if [ -n "$CFG_USER" ]; then
+      EXISTING_ADMIN_USER="${EXISTING_ADMIN_USER:-$CFG_USER}"
+      HAS_EXISTING_ADMIN="1"
     fi
   fi
 fi
@@ -180,27 +204,66 @@ if [ "$DEPLOY_MODE" = "2" ]; then
   fi
 fi
 
-# 4. 网页管理员账号与密码
+# 4. 网页管理员账号与密码（网页端初始化已关闭，全新部署必须在此时设置；已部署过则允许回车跳过）
 echo ""
-info "3) 设置网页管理面板管理员账号（直接回车留空 = 首次打开网页时在向导里设置）"
-ADMIN_USER="$(ask '管理员账号（至少 2 位，留空跳过）' '')"
+ADMIN_USER=""
 ADMIN_PASS=""
 AUTO_GEN_PASS="0"
-if [ -n "$ADMIN_USER" ]; then
-  while [ "${#ADMIN_USER}" -lt 2 ]; do
-    warn "账号至少需要 2 位字符"
-    ADMIN_USER="$(ask '请重新输入管理员账号（留空跳过）' '')"
-    [ -z "$ADMIN_USER" ] && break
-  done
-fi
+SKIP_ADMIN_SETUP="0"
+RESET_EXISTING_ADMIN="0"
 
-if [ -n "$ADMIN_USER" ]; then
+if [ "$HAS_EXISTING_ADMIN" = "1" ]; then
+  if [ -n "$EXISTING_ADMIN_USER" ]; then
+    info "3) 检测到已部署过 WildMail，且已存在管理员账号（${EXISTING_ADMIN_USER}）"
+  else
+    info "3) 检测到已部署过 WildMail，且已存在管理员账号与密码"
+  fi
+  ADMIN_USER="$(ask '直接回车跳过并保留原有账号密码（如需重置请输入新管理员账号）' '')"
+  if [ -z "$ADMIN_USER" ]; then
+    SKIP_ADMIN_SETUP="1"
+    ok "已跳过管理员账号设置，保留原有账号密码"
+  else
+    while [ "${#ADMIN_USER}" -lt 2 ]; do
+      warn "账号至少需要 2 位字符"
+      ADMIN_USER="$(ask '请重新输入新管理员账号（直接回车跳过保留原账号）' '')"
+      if [ -z "$ADMIN_USER" ]; then
+        SKIP_ADMIN_SETUP="1"
+        ok "已跳过管理员账号设置，保留原有账号密码"
+        break
+      fi
+    done
+    if [ "$SKIP_ADMIN_SETUP" = "0" ]; then
+      RESET_EXISTING_ADMIN="1"
+      while true; do
+        ADMIN_PASS="$(ask_secret '新管理员密码（至少 6 位，直接回车自动生成 16 位强密码）')"
+        if [ -z "$ADMIN_PASS" ]; then
+          ADMIN_PASS="$(gen_rand 16)"
+          AUTO_GEN_PASS="1"
+          ok "已自动生成 16 位高强度管理员密码"
+          break
+        elif [ "${#ADMIN_PASS}" -lt 6 ]; then
+          warn "密码至少需要 6 位，请重新输入"
+        else
+          break
+        fi
+      done
+    fi
+  fi
+else
+  info "3) 设置网页管理面板管理员账号与密码（必填，网页端初始化已关闭）"
   while true; do
-    ADMIN_PASS="$(ask_secret '管理员密码（至少 6 位，直接回车自动生成强密码）')"
+    ADMIN_USER="$(ask '管理员账号（至少 2 位，必填）' '')"
+    if [ "${#ADMIN_USER}" -ge 2 ]; then
+      break
+    fi
+    warn "管理员账号必填且至少需要 2 位字符，请重新输入"
+  done
+  while true; do
+    ADMIN_PASS="$(ask_secret '管理员密码（至少 6 位，直接回车自动生成 16 位强密码）')"
     if [ -z "$ADMIN_PASS" ]; then
       ADMIN_PASS="$(gen_rand 16)"
       AUTO_GEN_PASS="1"
-      ok "已自动生成高强度管理员密码"
+      ok "已自动生成 16 位高强度管理员密码"
       break
     elif [ "${#ADMIN_PASS}" -lt 6 ]; then
       warn "密码至少需要 6 位，请重新输入"
@@ -213,8 +276,8 @@ fi
 # 5. 网页访问方式与端口
 echo ""
 echo "4) 选择网页管理面板监听方式："
-echo "   1) 仅本机监听供 HTTPS 反向代理（推荐，配合 Nginx / Caddy / 1Panel / 宝塔）"
-echo "   2) 公网 IP 直接访问（测试或无反代环境）"
+echo "   1) 仅本机监听 127.0.0.1（推荐，配合 Nginx / Caddy / 1Panel / 宝塔反代并开启 HTTPS）"
+echo "   2) 公网监听 0.0.0.0（允许公网 IP 直接访问，适合测试或无反代环境）"
 LISTEN_MODE="$(ask '请输入选项 (1 或 2)' '1')"
 
 DEFAULT_PORT="8080"
@@ -227,7 +290,7 @@ while true; do
 done
 
 if [ "$LISTEN_MODE" = "2" ]; then
-  PORT_BIND="${WEB_PORT}:3000"
+  PORT_BIND="0.0.0.0:${WEB_PORT}:3000"
 else
   PORT_BIND="127.0.0.1:${WEB_PORT}:3000"
 fi
@@ -311,6 +374,25 @@ else
   docker compose pull && docker compose up -d
 fi
 
+# 若是在已部署环境中用户显式输入了新管理员账号密码，立即同步写入面板数据库（不留 WILDMAIL_ADMIN_RESET 常驻）
+if [ "$RESET_EXISTING_ADMIN" = "1" ] && [ -n "$ADMIN_USER" ] && [ -n "$ADMIN_PASS" ]; then
+  info "正在重置已有部署的管理员账号与密码..."
+  RESET_OK="0"
+  for _ in 1 2 3 4 5; do
+    if docker exec -e WM_NEW_USER="$ADMIN_USER" -e WM_NEW_PASS="$ADMIN_PASS" wildmail-panel python3 -c \
+      "import os, db; db.init_db(); db.set_setting('admin_username', os.environ['WM_NEW_USER']); db.set_setting('admin_password_hash', db.hash_password(os.environ['WM_NEW_PASS']))" 2>/dev/null; then
+      RESET_OK="1"
+      break
+    fi
+    sleep 2
+  done
+  if [ "$RESET_OK" = "1" ]; then
+    ok "已将管理员账号密码更新为新设置的值"
+  else
+    warn "未能自动写入新密码，请检查 wildmail-panel 容器日志"
+  fi
+fi
+
 echo ""
 docker ps --filter "name=wildmail-" --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
 
@@ -321,21 +403,26 @@ echo "==============================================${NC}"
 echo "  安装目录：${INSTALL_DIR}"
 if [ "$LISTEN_MODE" = "2" ]; then
   PUB_IP="$(curl -4 -fsSL --max-time 4 https://api.ipify.org 2>/dev/null || echo '<你的服务器IP>')"
+  echo "  监听地址：0.0.0.0:${WEB_PORT}"
   echo "  访问地址：http://${PUB_IP}:${WEB_PORT}"
   echo "  安全提示：生产环境建议在面板前挂载 HTTPS 反向代理"
 else
-  echo "  反代目标：http://127.0.0.1:${WEB_PORT}"
+  echo "  监听地址：127.0.0.1:${WEB_PORT}"
   echo "  下一步  ：在 Nginx / Caddy / 1Panel / 宝塔 中将域名反代到 http://127.0.0.1:${WEB_PORT} 并开启 HTTPS"
 fi
-if [ -n "$ADMIN_USER" ]; then
+if [ "$SKIP_ADMIN_SETUP" = "1" ]; then
+  if [ -n "$EXISTING_ADMIN_USER" ]; then
+    echo "  管理账号：${EXISTING_ADMIN_USER}（已保留原有账号密码）"
+  else
+    echo "  管理账号：已保留原有管理员账号与密码"
+  fi
+else
   echo "  管理账号：${ADMIN_USER}"
   if [ "$AUTO_GEN_PASS" = "1" ]; then
     echo "  初始密码：${ADMIN_PASS}  （请立即妥善保存）"
   else
     echo "  管理密码：（您刚才自行设置的密码）"
   fi
-else
-  echo "  初始登录：首次打开网页后将自动进入初始化向导设置管理员账号与 2FA"
 fi
 echo ""
 echo "  常用命令："
