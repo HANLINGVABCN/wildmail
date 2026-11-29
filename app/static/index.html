@@ -671,32 +671,27 @@
 
         <div class="card" style="padding-top:6px;">
           <div class="subtabs">
-            <a class="subtab active" data-sub="rules" id="dtab-rules" href="#/domains">⚙️ 收发规则与转发</a>
+            <a class="subtab active" data-sub="rules" id="dtab-rules" href="#/domains">⚙️ 收发规则</a>
             <a class="subtab" data-sub="dns" id="dtab-dns" href="#/domains">📋 DNS 记录与检测</a>
             <a class="subtab" data-sub="tls" id="dtab-tls" href="#/domains">🔒 TLS 证书</a>
             <a class="subtab" data-sub="accounts" id="dtab-accounts" href="#/domains">👤 该域邮箱账号</a>
           </div>
 
-          <!-- Subtab 1: Rules & Forwarding -->
+          <!-- Subtab 1: Rules -->
           <div id="dsub-rules">
             <div class="grid-2">
               <div>
                 <label class="field"><span>邮局主机名（MX 目标）</span><input id="dd-host" /></label>
                 <label class="field"><span>Catch-All 默认兜底收件箱</span><select id="dd-target"></select></label>
+                <div class="muted" style="margin:10px 0 16px;">
+                  保存后会立即同步到 Stalwart 引擎的 RCPT / AUTH / DATA 阶段规则，无需重启容器。如需设置邮件自动转发，请前往「该域邮箱账号」为对应邮箱单独配置。
+                </div>
+                <button class="btn-primary" id="btn-save-dom-rules" onclick="saveCurrentDomainRules()">💾 保存规则并立即生效</button>
+              </div>
+              <div>
                 <div class="toggle-row"><span>主域任意前缀收信（*@<span class="dd-dom-txt"></span>）</span><label class="switch"><input type="checkbox" id="dd-ca" /><span class="slider"></span></label></div>
                 <div class="toggle-row"><span>任意多级子域收信（*@*.<span class="dd-dom-txt"></span>）</span><label class="switch"><input type="checkbox" id="dd-wsub" /><span class="slider"></span></label></div>
                 <div class="toggle-row"><span>任意前缀与子域发信 + 自动主域 DKIM 签名</span><label class="switch"><input type="checkbox" id="dd-wsend" /><span class="slider"></span></label></div>
-              </div>
-              <div>
-                <label class="field">
-                  <span>外部自动转发目标邮箱（留空关闭，多个用逗号隔开）</span>
-                  <input id="dd-fwd" placeholder="例如 your@qq.com, your@gmail.com" />
-                </label>
-                <div class="toggle-row"><span>转发至外部邮箱时保留本地副本</span><label class="switch"><input type="checkbox" id="dd-fwd-keep" /><span class="slider"></span></label></div>
-                <div class="muted" style="margin:12px 0 16px;">
-                  保存后会立即同步到 Stalwart 引擎的 RCPT / AUTH / DATA 阶段规则及主邮箱 Sieve 转发脚本，无需重启容器。
-                </div>
-                <button class="btn-primary" id="btn-save-dom-rules" onclick="saveCurrentDomainRules()">💾 保存规则并立即生效</button>
               </div>
             </div>
           </div>
@@ -1732,8 +1727,6 @@ async function openDomainDetail(domain, subtab='rules', fromRouter=false) {
   document.getElementById('dd-ca').checked = Boolean(d.catchall_enabled);
   document.getElementById('dd-wsub').checked = Boolean(d.wildcard_subdomain_enabled);
   document.getElementById('dd-wsend').checked = Boolean(d.wildcard_send_enabled);
-  document.getElementById('dd-fwd').value = d.forward_to || '';
-  document.getElementById('dd-fwd-keep').checked = Boolean(d.forward_keep_copy);
 
   switchDomainSubtab(subtab);
 }
@@ -1750,7 +1743,6 @@ function switchDomainSubtab(sub) {
 async function saveCurrentDomainRules() {
   const dom = S.selectedDomain; if (!dom) return;
   const btn = document.getElementById('btn-save-dom-rules'); btn.disabled = true; btn.textContent = '保存中...';
-  const fwd = document.getElementById('dd-fwd').value.trim();
   try {
     await api(`/api/domains/${encodeURIComponent(dom)}`, {
       method: 'PATCH',
@@ -1760,11 +1752,9 @@ async function saveCurrentDomainRules() {
         catchall_enabled: document.getElementById('dd-ca').checked,
         wildcard_subdomain_enabled: document.getElementById('dd-wsub').checked,
         wildcard_send_enabled: document.getElementById('dd-wsend').checked,
-        forward_enabled: Boolean(fwd), forward_to: fwd,
-        forward_keep_copy: document.getElementById('dd-fwd-keep').checked,
       }),
     });
-    toast('收发规则与转发配置已保存生效');
+    toast('收发规则已保存生效');
     await openDomainDetail(dom, 'rules', true);
   } catch (e) { toast(e.message, 'err'); }
   finally { btn.disabled = false; btn.textContent = '💾 保存规则并立即生效'; }

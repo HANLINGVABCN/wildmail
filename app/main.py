@@ -668,24 +668,25 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
 
         rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains())
 
-        # Sync forwarding on catch-all target mailbox
-        mb = _get_mailbox(new_target)
+        # Only sync forwarding on catch-all target mailbox when forwarding fields were explicitly updated
         fwd_res = None
-        if mb:
-            try:
-                mb_pass = db.decrypt_str(mb["password_enc"])
-                fwd_res = await stalwart.set_user_forwarding(
-                    mb["email"], mb_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep)
-                )
-                conn = db.get_conn()
-                conn.execute(
-                    "UPDATE mailboxes SET forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
-                    (new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
-                )
-                conn.commit()
-                conn.close()
-            except Exception as fe:
-                fwd_res = {"error": str(fe)}
+        if req.forward_enabled is not None or req.forward_to is not None or req.forward_keep_copy is not None:
+            mb = _get_mailbox(new_target)
+            if mb:
+                try:
+                    mb_pass = db.decrypt_str(mb["password_enc"])
+                    fwd_res = await stalwart.set_user_forwarding(
+                        mb["email"], mb_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep)
+                    )
+                    conn = db.get_conn()
+                    conn.execute(
+                        "UPDATE mailboxes SET forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
+                        (new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
+                    )
+                    conn.commit()
+                    conn.close()
+                except Exception as fe:
+                    fwd_res = {"error": str(fe)}
 
         return {"ok": True, "domain": _get_domain(row["domain"]), "rule_sync": rule_sync, "forwarding": fwd_res}
     except StalwartError as e:
