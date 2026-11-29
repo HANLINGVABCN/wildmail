@@ -104,17 +104,23 @@ def _validate_desired_mailbox(
     if not dom_row:
         raise HTTPException(status_code=404, detail="目标域名不存在")
     fixed_sub = (invite.get("subdomain") or "").strip().lower()
-    if fixed_sub:
-        # Invite code is bound to a specific custom subdomain: always enforce it
-        sub = fixed_sub
+    allow_user_sub = bool(invite.get("allow_subdomain", 0))
+    try:
+        user_sub = normalize_subdomain(subdomain)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if user_sub and not allow_user_sub:
+        if fixed_sub and user_sub == fixed_sub:
+            user_sub = ""
+        else:
+            raise HTTPException(status_code=400, detail="该邀请码不允许用户自定义子域名")
+
+    if user_sub and fixed_sub:
+        full_sub = f"{user_sub}.{fixed_sub}"
     else:
-        try:
-            sub = normalize_subdomain(subdomain)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        if sub and not bool(invite.get("allow_subdomain", 1)):
-            raise HTTPException(status_code=400, detail="该邀请码不允许自定义子域名，请留空使用主域注册")
-    mail_dom = f"{sub}.{dom_row['domain']}" if sub else dom_row["domain"]
+        full_sub = user_sub or fixed_sub
+    mail_dom = f"{full_sub}.{dom_row['domain']}" if full_sub else dom_row["domain"]
     desired = f"{lp}@{mail_dom}"
     if _get_mailbox(desired):
         raise HTTPException(status_code=400, detail=f"邮箱 {desired} 已被使用，请换一个前缀或子域名")
@@ -264,7 +270,7 @@ class CreateInviteReq(BaseModel):
     level: int = 1
     domain: str = ""
     subdomain: str = ""
-    allow_subdomain: bool = True
+    allow_subdomain: bool = False
     max_uses: int = 0
     note: str = ""
     custom_code: str = ""
@@ -298,7 +304,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
             "level": int(inv["level"]),
             "domains": allowed,
             "subdomain": (inv.get("subdomain") or "").strip().lower(),
-            "allow_subdomain": bool(inv.get("allow_subdomain", 1)) and not bool((inv.get("subdomain") or "").strip()),
+            "allow_subdomain": bool(inv.get("allow_subdomain", 0)),
             "remaining": remaining,
             "note": inv.get("note") or "",
         }
@@ -606,7 +612,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
             INSERT INTO invite_codes (id, code, level, domain, subdomain, allow_subdomain, max_uses, used_count, note, archived, archived_at, created_by, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?)
             """,
-            (inv_id, code, level, dom, bound_sub, 0 if bound_sub else (1 if req.allow_subdomain else 0), max_uses, note, sess.get("username") or "admin", now),
+            (inv_id, code, level, dom, bound_sub, 1 if req.allow_subdomain else 0, max_uses, note, sess.get("username") or "admin", now),
         )
         conn.commit()
         conn.close()

@@ -1493,8 +1493,8 @@
       <div id="ci-sub-preview" class="muted" style="margin-top:5px;font-size:12px;"></div>
     </label>
     <div id="ci-allow-sub-row" class="toggle-row" style="margin-bottom:13px;">
-      <span>未绑定固定子域时，允许用户自行填写任意子域名</span>
-      <label class="switch"><input type="checkbox" id="ci-allow-sub" checked /><span class="slider"></span></label>
+      <span>是否允许用户注册时自行创建子域名（默认关闭）</span>
+      <label class="switch"><input type="checkbox" id="ci-allow-sub" onchange="updateCreateInviteSubUI()" /><span class="slider"></span></label>
     </div>
     <div class="grid-2">
       <label class="field">
@@ -4138,15 +4138,16 @@ async function doCheckInvite() {
     sel.innerHTML = (r.domains || []).map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
 
     const fixedSub = (r.subdomain || '').trim().toLowerCase();
-    const allowSub = !fixedSub && r.allow_subdomain !== false;
+    const allowSub = Boolean(r.allow_subdomain);
     const subInput = document.getElementById('reg-subdomain');
     const randSubBtn = document.getElementById('btn-reg-rand-sub');
     if (subInput) {
-      subInput.value = fixedSub;
-      subInput.readOnly = Boolean(fixedSub);
-      subInput.style.background = fixedSub ? '#f1f5f9' : 'transparent';
-      subInput.style.color = fixedSub ? 'var(--primary)' : '';
-      subInput.style.fontWeight = fixedSub ? '600' : '';
+      subInput.value = (!allowSub && fixedSub) ? fixedSub : '';
+      subInput.placeholder = fixedSub ? `下级子域(可留空，固定后缀 .${fixedSub})` : '子域(留空即主域)';
+      subInput.readOnly = !allowSub && Boolean(fixedSub);
+      subInput.style.background = (!allowSub && fixedSub) ? '#f1f5f9' : 'transparent';
+      subInput.style.color = (!allowSub && fixedSub) ? 'var(--primary)' : '';
+      subInput.style.fontWeight = (!allowSub && fixedSub) ? '600' : '';
       subInput.classList.toggle('hidden', !fixedSub && !allowSub);
     }
     if (randSubBtn) randSubBtn.classList.toggle('hidden', !allowSub);
@@ -4156,8 +4157,8 @@ async function doCheckInvite() {
     const isL2 = Number(r.level) === 2;
     banner.className = `reg-banner ${isL2 ? 'lvl-2' : 'lvl-1'}`;
     const subTip = fixedSub
-      ? ` · 🔒 已绑定子域 ${esc(fixedSub)}`
-      : (allowSub ? ' · 支持自由填写任意子域名' : ' · 仅限主域注册');
+      ? (allowSub ? ` · 🔒 绑定子域 ${esc(fixedSub)}（允许继续自建下级子域）` : ` · 🔒 已绑定子域 ${esc(fixedSub)}`)
+      : (allowSub ? ' · 允许自填任意子域名' : ' · 仅限主域注册');
     banner.innerHTML = isL2
       ? `<strong>⚡ 二级邀请码</strong>${subTip} · 填写联系邮箱收 6 位验证码，验证通过自动开通并登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`
       : `<strong>📋 一级邀请码</strong>${subTip} · 提交申请后等待管理员后台同意即可登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`;
@@ -4179,12 +4180,13 @@ async function doCheckInvite() {
 function updateRegEmailPreview() {
   const lp = (document.getElementById('reg-local')?.value || '').trim().toLowerCase();
   const fixedSub = (S.regInvite && S.regInvite.subdomain) ? S.regInvite.subdomain.trim().toLowerCase() : '';
-  const allowSub = !fixedSub && (S.regInvite ? S.regInvite.allow_subdomain !== false : true);
-  const sub = fixedSub || (allowSub ? (document.getElementById('reg-subdomain')?.value || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '') : '');
+  const allowSub = Boolean(S.regInvite && S.regInvite.allow_subdomain);
+  const userSub = allowSub ? (document.getElementById('reg-subdomain')?.value || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '') : '';
+  const fullSub = (userSub && fixedSub) ? `${userSub}.${fixedSub}` : (userSub || fixedSub);
   const dom = document.getElementById('reg-domain')?.value || '';
   const dotEl = document.getElementById('reg-dot-sep');
-  if (dotEl) dotEl.classList.toggle('hidden', !sub);
-  const fullDom = sub ? `${sub}.${dom}` : dom;
+  if (dotEl) dotEl.classList.toggle('hidden', !fullSub);
+  const fullDom = fullSub ? `${fullSub}.${dom}` : dom;
   const prev = document.getElementById('reg-email-preview');
   if (prev) prev.textContent = lp ? `${lp}@${fullDom}` : (fullDom ? `请填写前缀（@${fullDom}）` : '请填写前缀');
 }
@@ -4360,8 +4362,8 @@ function renderInvitesList() {
           <span class="inv-code-txt">${esc(inv.code)}</span>
           ${isL2 ? '<span class="badge badge-ok">2️⃣ 二级 · 验证码自动过</span>' : '<span class="badge badge-blue">1️⃣ 一级 · 需管理员审核</span>'}
           ${inv.subdomain
-            ? `<span class="badge badge-purple">🔒 @${esc(inv.subdomain)}.${inv.domain ? esc(inv.domain) : '<所选域名>'}</span>`
-            : `<span class="badge badge-gray">${inv.domain ? '@' + esc(inv.domain) : '全部域名'}</span>${inv.allow_subdomain !== 0 ? ' <span class="badge badge-purple">🌐 允许自填子域</span>' : ' <span class="badge badge-gray">仅限主域</span>'}`}
+            ? `<span class="badge badge-purple">🔒 @${esc(inv.subdomain)}.${inv.domain ? esc(inv.domain) : '<所选域名>'}</span>${inv.allow_subdomain ? ' <span class="badge badge-blue">🌐 允许下级子域</span>' : ''}`
+            : `<span class="badge badge-gray">${inv.domain ? '@' + esc(inv.domain) : '全部域名'}</span>${inv.allow_subdomain ? ' <span class="badge badge-purple">🌐 允许自填子域</span>' : ' <span class="badge badge-gray">禁止自填子域</span>'}`}
           <span class="badge badge-gray">已用 ${esc(maxTxt)}</span>
           ${inv.pending_count > 0 ? `<span class="badge badge-warn">待审核 ${inv.pending_count}</span>` : ''}
           ${isArch ? '<span class="badge badge-gray">📦 已归档</span>' : '<span class="badge badge-ok">启用中</span>'}
@@ -4384,13 +4386,19 @@ function renderInvitesList() {
 function updateCreateInviteSubUI() {
   const sub = (document.getElementById('ci-subdomain')?.value || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
   const dom = document.getElementById('ci-domain')?.value || '';
-  const allowRow = document.getElementById('ci-allow-sub-row');
+  const allowUser = Boolean(document.getElementById('ci-allow-sub')?.checked);
+  const domTxt = dom ? esc(dom) : '&lt;所选域名&gt;';
   const prev = document.getElementById('ci-sub-preview');
-  if (allowRow) allowRow.classList.toggle('hidden', Boolean(sub));
   if (prev) {
-    prev.innerHTML = sub
-      ? `🔒 绑定效果：持此邀请码仅可注册 <code>*@${esc(sub)}.${dom ? esc(dom) : '&lt;所选域名&gt;'}</code>`
-      : '留空则不绑定固定子域名（可由下方开关决定是否允许用户自填子域）。';
+    if (sub && allowUser) {
+      prev.innerHTML = `🔒 绑定后缀 <code>.${esc(sub)}.${domTxt}</code>，且允许用户继续自建下级子域`;
+    } else if (sub) {
+      prev.innerHTML = `🔒 绑定效果：持此邀请码仅可注册 <code>*@${esc(sub)}.${domTxt}</code>（禁止用户改子域）`;
+    } else if (allowUser) {
+      prev.innerHTML = `🌐 允许用户注册 <code>*@${domTxt}</code> 或自填任意子域 <code>*@任意子域.${domTxt}</code>`;
+    } else {
+      prev.innerHTML = `仅限主域：持此邀请码仅可注册 <code>*@${domTxt}</code>（不允许用户自建子域）`;
+    }
   }
 }
 
@@ -4402,7 +4410,7 @@ function openCreateInviteModal() {
   const subEl = document.getElementById('ci-subdomain');
   if (subEl) subEl.value = '';
   const allowSubEl = document.getElementById('ci-allow-sub');
-  if (allowSubEl) allowSubEl.checked = true;
+  if (allowSubEl) allowSubEl.checked = false;
   document.getElementById('ci-max').value = '5';
   document.getElementById('ci-custom').value = '';
   document.getElementById('ci-note').value = '';
@@ -4419,7 +4427,7 @@ async function doCreateInvite() {
         level: Number(document.getElementById('ci-level').value),
         domain: document.getElementById('ci-domain').value,
         subdomain: (document.getElementById('ci-subdomain')?.value || '').trim(),
-        allow_subdomain: Boolean(document.getElementById('ci-allow-sub')?.checked ?? true),
+        allow_subdomain: Boolean(document.getElementById('ci-allow-sub')?.checked ?? false),
         max_uses: Number(document.getElementById('ci-max').value || 0),
         custom_code: document.getElementById('ci-custom').value.trim(),
         note: document.getElementById('ci-note').value.trim(),

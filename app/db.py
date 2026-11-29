@@ -164,7 +164,7 @@ def init_db() -> None:
             level INTEGER NOT NULL DEFAULT 1,
             domain TEXT NOT NULL DEFAULT '',
             subdomain TEXT NOT NULL DEFAULT '',
-            allow_subdomain INTEGER NOT NULL DEFAULT 1,
+            allow_subdomain INTEGER NOT NULL DEFAULT 0,
             max_uses INTEGER NOT NULL DEFAULT 0,
             used_count INTEGER NOT NULL DEFAULT 0,
             note TEXT NOT NULL DEFAULT '',
@@ -256,7 +256,7 @@ def init_db() -> None:
 
     inv_cols = {r["name"] for r in cur.execute("PRAGMA table_info(invite_codes)").fetchall()}
     if "allow_subdomain" not in inv_cols:
-        cur.execute("ALTER TABLE invite_codes ADD COLUMN allow_subdomain INTEGER NOT NULL DEFAULT 1")
+        cur.execute("ALTER TABLE invite_codes ADD COLUMN allow_subdomain INTEGER NOT NULL DEFAULT 0")
     if "subdomain" not in inv_cols:
         cur.execute("ALTER TABLE invite_codes ADD COLUMN subdomain TEXT NOT NULL DEFAULT ''")
 
