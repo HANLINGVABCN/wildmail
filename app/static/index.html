@@ -240,6 +240,20 @@
   .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
   .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
   .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .scroll-table {
+    max-height: 360px; overflow: auto; border: 1px solid var(--border);
+    border-radius: 10px; background: #fff; -webkit-overflow-scrolling: touch;
+  }
+  .scroll-table.tall { max-height: 480px; }
+  .scroll-table table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+  .scroll-table th {
+    position: sticky; top: 0; z-index: 3; background: #f8fafc;
+    padding: 8px 11px; border-bottom: 1px solid var(--border);
+    font-size: 12px; font-weight: 600; color: #475569; white-space: nowrap;
+  }
+  .scroll-table td { padding: 7px 11px; border-bottom: 1px solid #eef2f7; vertical-align: middle; }
+  .scroll-table tbody tr:last-child td { border-bottom: none; }
+  .scroll-table tbody tr:hover { background: #f8faff; }
   .actions-cell { text-align: right; white-space: nowrap; }
 
   /* Segmented Sub-tabs */
@@ -1115,7 +1129,7 @@
               <div id="dd-accounts-desc" class="muted">权限一级级递减：系统管理员 → 普通管理员 → 特权用户 → 普通用户。</div>
               <button class="btn-primary btn-sm" onclick="openCreateMailboxModal()">➕ 新建该域邮箱</button>
             </div>
-            <div class="table-wrap">
+            <div class="scroll-table">
               <table>
                 <thead><tr><th>邮箱地址</th><th style="width:140px;">角色权限</th><th>显示名</th><th>自动转发</th><th style="text-align:right;">操作</th></tr></thead>
                 <tbody id="dd-accounts-tbody"></tbody>
@@ -1271,19 +1285,21 @@
         <div id="ig-stats-bar" class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;"></div>
 
         <div class="subtabs" style="margin-bottom:14px;">
-          <a class="subtab active" data-igsub="bans" href="javascript:void(0)" onclick="switchIpGuardSubtab('bans')">🚫 封禁列表与白名单</a>
-          <a class="subtab" data-igsub="rules" href="javascript:void(0)" onclick="switchIpGuardSubtab('rules')">⚙️ 自动封禁规则（可自定义）</a>
-          <a class="subtab" data-igsub="logs" href="javascript:void(0)" onclick="switchIpGuardSubtab('logs')">📜 IP 访问与安全日志</a>
+          <a class="subtab active" data-igsub="bans" href="javascript:void(0)" onclick="switchIpGuardSubtab('bans')">🚫 封禁列表</a>
+          <a class="subtab" data-igsub="wl" href="javascript:void(0)" onclick="switchIpGuardSubtab('wl')">✅ 白名单</a>
+          <a class="subtab" data-igsub="top" href="javascript:void(0)" onclick="switchIpGuardSubtab('top')">🔥 24h 高频/异常 IP</a>
+          <a class="subtab" data-igsub="rules" href="javascript:void(0)" onclick="switchIpGuardSubtab('rules')">⚙️ 自动封禁规则</a>
+          <a class="subtab" data-igsub="logs" href="javascript:void(0)" onclick="switchIpGuardSubtab('logs')">📜 访问与安全日志</a>
         </div>
 
-        <!-- Subtab 1: Bans & Whitelist -->
+        <!-- Subtab 1: Bans (Scrollable Table) -->
         <div id="igsub-bans">
           <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:flex-end;">
             <label class="field" style="margin:0;min-width:180px;flex:1;">
               <span>手动封禁 IP / CIDR 网段</span>
               <input id="ig-ban-ip" placeholder="例如 1.2.3.4 或 1.2.3.0/24" />
             </label>
-            <label class="field" style="margin:0;min-width:130px;">
+            <label class="field" style="margin:0;min-width:125px;">
               <span>封禁时长</span>
               <select id="ig-ban-dur" onchange="document.getElementById('ig-ban-custom-min').classList.toggle('hidden', this.value!=='custom')">
                 <option value="30">30 分钟</option>
@@ -1300,43 +1316,43 @@
               <input id="ig-ban-reason" placeholder="例如 恶意爆破 / 扫描" />
             </label>
             <button class="btn-danger btn-sm" onclick="doManualBanIp()">🚫 立即封禁</button>
-            <button class="btn-sm" onclick="doClearAutoBans()">🧹 清空自动封禁</button>
+            <button class="btn-sm" onclick="doClearExpiredBans()">🧹 清已过期</button>
+            <button class="btn-sm" onclick="doClearAutoBans()">🧹 清自动封禁</button>
           </div>
-          <div class="table-wrap" style="margin-bottom:16px;">
+          <div class="scroll-table tall">
             <table>
-              <thead><tr><th>封禁 IP / 网段</th><th>来源</th><th>触发规则与原因</th><th>已拦截</th><th>剩余时长</th><th style="text-align:right;">操作</th></tr></thead>
+              <thead><tr><th>封禁 IP / 网段</th><th>来源</th><th>触发规则与原因</th><th>已拦截</th><th>状态 / 剩余</th><th style="text-align:right;">操作</th></tr></thead>
               <tbody id="ig-bans-tbody"><tr><td colspan="6" class="muted">加载中...</td></tr></tbody>
             </table>
           </div>
+        </div>
 
-          <div class="grid-2">
-            <div>
-              <div style="font-weight:600;margin-bottom:8px;font-size:13px;">✅ IP 白名单（永不封禁，优先于所有规则）</div>
-              <div class="row-inline" style="gap:6px;margin-bottom:10px;flex-wrap:wrap;">
-                <input id="ig-wl-ip" placeholder="IP 或 CIDR，如 1.2.3.4" style="flex:1;min-width:140px;" />
-                <input id="ig-wl-note" placeholder="备注（如 办公室/家里）" style="flex:1;min-width:120px;" />
-                <button class="btn-primary btn-sm" onclick="doAddWhitelist()">➕ 添加</button>
-              </div>
-              <div class="table-wrap">
-                <table>
-                  <thead><tr><th>白名单 IP / 网段</th><th>备注</th><th style="text-align:right;">操作</th></tr></thead>
-                  <tbody id="ig-wl-tbody"><tr><td colspan="3" class="muted">暂无白名单</td></tr></tbody>
-                </table>
-              </div>
-            </div>
-            <div>
-              <div style="font-weight:600;margin-bottom:8px;font-size:13px;">🔥 近 24 小时高频 / 异常 IP Top 10</div>
-              <div class="table-wrap">
-                <table>
-                  <thead><tr><th>客户端 IP</th><th>请求数</th><th>异常数</th><th style="text-align:right;">快捷操作</th></tr></thead>
-                  <tbody id="ig-top-tbody"><tr><td colspan="4" class="muted">暂无访问记录</td></tr></tbody>
-                </table>
-              </div>
-            </div>
+        <!-- Subtab 2: Whitelist (Scrollable Table) -->
+        <div id="igsub-wl" class="hidden">
+          <div class="row-inline" style="gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+            <input id="ig-wl-ip" placeholder="IP 或 CIDR，如 1.2.3.4 或 10.0.0.0/8" style="flex:1;min-width:200px;" />
+            <input id="ig-wl-note" placeholder="备注（如 办公室 / 家里宽带）" style="flex:1;min-width:160px;" />
+            <button class="btn-primary btn-sm" onclick="doAddWhitelist()">➕ 添加白名单</button>
+          </div>
+          <div class="scroll-table tall">
+            <table>
+              <thead><tr><th>白名单 IP / 网段（永不封禁，优先于所有规则）</th><th>备注</th><th style="text-align:right;">操作</th></tr></thead>
+              <tbody id="ig-wl-tbody"><tr><td colspan="3" class="muted">暂无自定义白名单</td></tr></tbody>
+            </table>
           </div>
         </div>
 
-        <!-- Subtab 2: Custom Auto-Ban Rules -->
+        <!-- Subtab 3: 24h Top Active / Suspicious IPs (Scrollable Table) -->
+        <div id="igsub-top" class="hidden">
+          <div class="scroll-table tall">
+            <table>
+              <thead><tr><th>客户端 IP</th><th>24h 总请求</th><th>异常 / 拦截数</th><th>状态</th><th style="text-align:right;">快捷操作</th></tr></thead>
+              <tbody id="ig-top-tbody"><tr><td colspan="5" class="muted">暂无访问记录</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Subtab 4: Custom Auto-Ban Rules (Scrollable Table) -->
         <div id="igsub-rules" class="hidden">
           <div class="row-inline" style="gap:16px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;">
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
@@ -1356,9 +1372,9 @@
             </label>
           </div>
           <div class="muted" style="font-size:12px;margin-bottom:10px;">
-            每条规则均支持自定义「触发条件、可选路径前缀、统计时间窗口(秒)、触发次数阈值、封禁时长(分钟，填 <code>0</code> 表示永久封禁)」。修改后点击下方「保存全部规则」即时生效。
+            每条规则均支持自定义「触发条件、可选路径前缀、统计时间窗口(秒)、触发次数阈值、封禁时长(分钟，填 <code>0</code> 表示永久封禁)」。修改后点击下方「保存规则与配置」即时生效。
           </div>
-          <div class="table-wrap" style="margin-bottom:12px;">
+          <div class="scroll-table" style="margin-bottom:12px;">
             <table>
               <thead>
                 <tr>
@@ -1382,7 +1398,7 @@
           </div>
         </div>
 
-        <!-- Subtab 3: IP Access & Audit Logs -->
+        <!-- Subtab 5: IP Access & Audit Logs (Scrollable Table) -->
         <div id="igsub-logs" class="hidden">
           <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <input id="ig-log-ip" placeholder="按 IP 筛选" style="max-width:150px;" onkeydown="if(event.key==='Enter')loadIpGuardLogs(1)" />
@@ -1403,7 +1419,7 @@
             <button class="btn-primary btn-sm" onclick="loadIpGuardLogs(1)">🔍 查询</button>
             <button class="btn-danger btn-sm" onclick="clearIpGuardLogs()">🧹 清空日志</button>
           </div>
-          <div class="table-wrap" style="margin-bottom:10px;">
+          <div class="scroll-table tall" style="margin-bottom:10px;">
             <table>
               <thead><tr><th>时间</th><th>客户端 IP</th><th>事件</th><th>请求</th><th>状态</th><th>账号 / 详情</th><th>耗时</th><th style="text-align:right;">操作</th></tr></thead>
               <tbody id="ig-logs-tbody"><tr><td colspan="8" class="muted">加载中...</td></tr></tbody>
@@ -1446,7 +1462,7 @@
           新 Token（仅显示一次，请立即复制）：<code id="new-token-val"></code>
           <button class="btn-sm" onclick="copyText(document.getElementById('new-token-val').textContent)">复制</button>
         </div>
-        <div class="table-wrap" style="margin-bottom:16px;">
+        <div class="scroll-table" style="margin-bottom:16px;">
           <table>
             <thead><tr><th>名称</th><th>前缀</th><th style="text-align:right;">操作</th></tr></thead>
             <tbody id="tok-tbody"></tbody>
@@ -3983,7 +3999,8 @@ function fmtUnixTime(ts) {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-function fmtRemaining(sec) {
+function fmtRemaining(sec, isActive) {
+  if (isActive === false || sec === 0) return '<span class="badge badge-gray">已过期</span>';
   if (sec < 0) return '<span class="badge badge-err">永久</span>';
   if (sec < 60) return `${sec} 秒`;
   const mins = Math.ceil(sec / 60);
@@ -3996,14 +4013,22 @@ function fmtRemaining(sec) {
 function switchIpGuardSubtab(sub) {
   S.igSubtab = sub;
   document.querySelectorAll('#ip-guard-card [data-igsub]').forEach(el => el.classList.toggle('active', el.dataset.igsub === sub));
-  ['bans', 'rules', 'logs'].forEach(k => document.getElementById('igsub-' + k).classList.toggle('hidden', k !== sub));
+  ['bans', 'wl', 'top', 'rules', 'logs'].forEach(k => {
+    const el = document.getElementById('igsub-' + k);
+    if (el) el.classList.toggle('hidden', k !== sub);
+  });
   if (sub === 'logs') loadIpGuardLogs(S.igLogPage || 1);
+}
+
+function isIpBannedUi(ip) {
+  return Boolean(ip && S.activeBanSet && S.activeBanSet.has(ip));
 }
 
 async function loadIpGuard() {
   try {
     const r = await api('/api/security/ip-guard/overview');
     S.igData = r;
+    S.activeBanSet = new Set(r.active_ban_ips || []);
     document.getElementById('ig-your-ip').textContent = r.your_ip || '-';
     const wlBtn = document.getElementById('ig-wl-self-btn');
     if (wlBtn) {
@@ -4013,50 +4038,59 @@ async function loadIpGuard() {
     document.getElementById('ig-env-warn').classList.toggle('hidden', !r.env_disabled);
     const st = r.stats || {};
     const cfg = r.config || {};
+    const activeCnt = Number(r.active_ban_count ?? (r.bans || []).filter(b => b.is_active !== false).length);
     document.getElementById('ig-stats-bar').innerHTML = `
       <span class="badge ${cfg.enabled ? 'badge-ok' : 'badge-warn'}">${cfg.enabled ? '🟢 自动封禁运行中' : '⏸️ 自动封禁已暂停'}</span>
-      <span class="badge ${(r.bans||[]).length ? 'badge-err' : ''}">🚫 当前封禁：${(r.bans||[]).length}</span>
+      <span class="badge ${activeCnt ? 'badge-err' : ''}">🚫 生效封禁：${activeCnt}</span>
       <span class="badge">📊 24h 访问：${st.total_24h || 0}</span>
       <span class="badge ${(st.suspicious_24h||0) ? 'badge-warn' : ''}">⚠️ 24h 异常：${st.suspicious_24h || 0}</span>
       <span class="badge ${(st.blocked_24h||0) ? 'badge-err' : ''}">🛡️ 24h 拦截/封禁：${st.blocked_24h || 0}</span>
     `;
 
-    // Bans table
+    // Bans table (active + expired history)
     const bans = r.bans || [];
     document.getElementById('ig-bans-tbody').innerHTML = bans.length
-      ? bans.map(b => `<tr>
-          <td><code>${esc(b.ip)}</code></td>
-          <td><span class="badge ${b.source==='auto'?'badge-warn':'badge-err'}">${b.source==='auto'?'自动':'手动'}</span></td>
+      ? bans.map(b => `<tr style="${b.is_active === false ? 'opacity:.6;' : ''}">
+          <td style="white-space:nowrap;"><code>${esc(b.ip)}</code></td>
+          <td style="white-space:nowrap;"><span class="badge ${b.source==='auto'?'badge-warn':'badge-err'}">${b.source==='auto'?'自动':'手动'}</span></td>
           <td style="font-size:12px;">${esc(b.reason || b.rule_name || '-')}</td>
-          <td>${Number(b.hit_count || 0)}</td>
-          <td style="font-size:12px;">${fmtRemaining(b.remaining_sec)}</td>
-          <td style="text-align:right;"><button class="btn-sm" onclick="doUnbanIp('${esc(b.ip)}')">解封</button></td>
+          <td style="white-space:nowrap;">${Number(b.hit_count || 0)}</td>
+          <td style="white-space:nowrap;font-size:12px;">${fmtRemaining(b.remaining_sec, b.is_active)}</td>
+          <td style="text-align:right;white-space:nowrap;"><button class="btn-sm" onclick="doUnbanIp('${esc(b.ip)}')">${b.is_active === false ? '删除' : '解封'}</button></td>
         </tr>`).join('')
-      : '<tr><td colspan="6" class="muted">当前没有被封禁的 IP</td></tr>';
+      : '<tr><td colspan="6" class="muted">当前没有封禁记录</td></tr>';
 
     // Whitelist table
     const wl = r.whitelist || [];
     document.getElementById('ig-wl-tbody').innerHTML = wl.length
       ? wl.map(w => `<tr>
-          <td><code>${esc(w.ip)}</code></td>
+          <td style="white-space:nowrap;"><code>${esc(w.ip)}</code></td>
           <td style="font-size:12px;">${esc(w.note || '-')}</td>
-          <td style="text-align:right;"><button class="btn-danger btn-sm" onclick="doDelWhitelist('${esc(w.ip)}')">移除</button></td>
+          <td style="text-align:right;white-space:nowrap;"><button class="btn-danger btn-sm" onclick="doDelWhitelist('${esc(w.ip)}')">移除</button></td>
         </tr>`).join('')
       : '<tr><td colspan="3" class="muted">暂无自定义白名单（回环地址默认豁免）</td></tr>';
 
-    // Top 24h IPs
+    // Top 24h IPs (with instant 已封禁 state)
     const tops = st.top_ips || [];
     document.getElementById('ig-top-tbody').innerHTML = tops.length
-      ? tops.map(t => `<tr>
-          <td><code>${esc(t.ip)}</code>${t.ip===r.your_ip?' <span class="badge badge-ok">你</span>':''}</td>
-          <td>${Number(t.req_count || 0)}</td>
-          <td><span class="badge ${(t.alert_count||0)?'badge-warn':''}">${Number(t.alert_count || 0)}</span></td>
-          <td style="text-align:right;white-space:nowrap;">
-            <button class="btn-sm" onclick="filterLogsByIp('${esc(t.ip)}')">查日志</button>
-            ${t.ip !== r.your_ip ? `<button class="btn-danger btn-sm" onclick="quickBanIp('${esc(t.ip)}')">封禁</button>` : ''}
-          </td>
-        </tr>`).join('')
-      : '<tr><td colspan="4" class="muted">近 24 小时暂无访问统计</td></tr>';
+      ? tops.map(t => {
+          const banned = Boolean(t.is_banned || isIpBannedUi(t.ip));
+          return `<tr>
+            <td style="white-space:nowrap;"><code>${esc(t.ip)}</code>${t.ip===r.your_ip?' <span class="badge badge-ok">你</span>':''}</td>
+            <td style="white-space:nowrap;">${Number(t.req_count || 0)}</td>
+            <td style="white-space:nowrap;"><span class="badge ${(t.alert_count||0)?'badge-warn':''}">${Number(t.alert_count || 0)}</span></td>
+            <td style="white-space:nowrap;">${banned ? '<span class="badge badge-err">🚫 已封禁</span>' : '<span class="badge badge-ok">正常</span>'}</td>
+            <td style="text-align:right;white-space:nowrap;">
+              <button class="btn-sm" onclick="filterLogsByIp('${esc(t.ip)}')">查日志</button>
+              ${t.ip !== r.your_ip
+                ? (banned
+                    ? `<button class="btn-sm" disabled style="background:#f1f5f9;color:#64748b;border-color:#e2e8f0;">已封禁</button>`
+                    : `<button class="btn-danger btn-sm" onclick="quickBanIp('${esc(t.ip)}', this)">封禁</button>`)
+                : ''}
+            </td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="5" class="muted">近 24 小时暂无访问统计</td></tr>';
 
     // Populate config & rules editor
     document.getElementById('ig-cfg-enabled').checked = !!cfg.enabled;
@@ -4168,10 +4202,34 @@ async function doManualBanIp() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
-async function quickBanIp(ip) {
+async function quickBanIp(ip, btnEl) {
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.className = 'btn-sm';
+    btnEl.style.cssText = 'background:#f1f5f9;color:#64748b;border-color:#e2e8f0;';
+    btnEl.textContent = '已封禁';
+  }
   try {
     await api('/api/security/ip-guard/bans', { method: 'POST', body: JSON.stringify({ ip, ban_minutes: 0, reason: '日志一键永久封禁' }) });
+    if (!S.activeBanSet) S.activeBanSet = new Set();
+    S.activeBanSet.add(ip);
     toast(`已永久封禁 ${ip}`);
+    loadIpGuard();
+  } catch (e) {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.className = 'btn-danger btn-sm';
+      btnEl.style.cssText = '';
+      btnEl.textContent = '封禁';
+    }
+    toast(e.message, 'err');
+  }
+}
+
+async function doClearExpiredBans() {
+  try {
+    const r = await api('/api/security/ip-guard/bans/clear', { method: 'POST', body: JSON.stringify({ mode: 'expired' }) });
+    toast(`已清理 ${r.cleared || 0} 条已过期封禁记录`);
     loadIpGuard();
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -4256,7 +4314,11 @@ async function loadIpGuardLogs(page) {
             <td style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(infoTxt + (l.user_agent ? ' | UA: ' + l.user_agent : ''))}">${esc(infoTxt)}</td>
             <td style="font-size:12px;white-space:nowrap;">${Number(l.latency_ms || 0)}ms</td>
             <td style="text-align:right;white-space:nowrap;">
-              ${l.ip && l.ip !== myIp ? `<button class="btn-danger btn-sm" onclick="quickBanIp('${esc(l.ip)}')">封禁</button>` : ''}
+              ${l.ip && l.ip !== myIp
+                ? (isIpBannedUi(l.ip)
+                    ? `<button class="btn-sm" disabled style="background:#f1f5f9;color:#64748b;border-color:#e2e8f0;">已封禁</button>`
+                    : `<button class="btn-danger btn-sm" onclick="quickBanIp('${esc(l.ip)}', this)">封禁</button>`)
+                : ''}
               ${l.ip ? `<button class="btn-sm" onclick="doAddWhitelist('${esc(l.ip)}','日志快捷加白')">加白</button>` : ''}
             </td>
           </tr>`;
@@ -4555,7 +4617,7 @@ function renderInviteDetail(inv) {
 
   document.getElementById('inv-detail-apps-title').textContent = `挂载的申请与注册记录（共 ${apps.length} 条）`;
   document.getElementById('inv-detail-apps').innerHTML = apps.length
-    ? `<div class="table-wrap"><table>
+    ? `<div class="scroll-table tall"><table>
         <thead>
           <tr>
             <th>申请邮箱</th>
@@ -4608,34 +4670,44 @@ function renderInvitesList() {
     return;
   }
 
-  box.innerHTML = list.map(inv => {
-    const isL2 = Number(inv.level) === 2;
-    const isArch = Boolean(inv.archived);
-    const isExh = isInviteExhausted(inv);
-    const maxTxt = inv.max_uses > 0 ? `${inv.used_count} / ${inv.max_uses}` : `${inv.used_count} / 不限`;
-    const appsCnt = (inv.applications || []).length;
-
-    return `<div class="inv-card ${isL2 ? 'lvl-2' : 'lvl-1'} ${isArch || isExh ? 'is-archived' : ''}" style="cursor:pointer;" onclick="openInviteDetail('${escJs(inv.id)}')">
-      <div class="inv-head" style="border-bottom:none;">
-        <div class="row-inline" style="gap:8px;flex-wrap:wrap;">
-          <span class="inv-code-txt">${esc(inv.code)}</span>
-          ${isL2 ? '<span class="badge badge-ok">2️⃣ 二级 · 验证码自动过</span>' : '<span class="badge badge-blue">1️⃣ 一级 · 需管理员审核</span>'}
-          ${inviteScopeBadgesHtml(inv)}
-          <span class="badge badge-gray">已用 ${esc(maxTxt)}</span>
-          <span class="badge badge-gray">申请记录 ${appsCnt} 条</span>
-          ${inv.pending_count > 0 ? `<span class="badge badge-warn">⏳ 待审核 ${inv.pending_count}</span>` : ''}
-          ${inviteStatusBadgeHtml(inv)}
-          ${inv.note ? `<span class="muted" style="font-size:12.5px;">备注：${esc(inv.note)}</span>` : ''}
-        </div>
-        <div class="row-inline" style="gap:6px;" onclick="event.stopPropagation()">
-          <button class="btn-sm" onclick="openInviteDetail('${escJs(inv.id)}')">📂 详情 (${appsCnt})</button>
-          <button class="btn-sm" onclick="copyText('${esc(inv.code)}')">📋 复制码</button>
-          ${!isArch && !isExh ? `<button class="btn-sm" onclick="copyInviteLink('${esc(inv.code)}')">🔗 复制链接</button>` : ''}
-          <button class="btn-sm" onclick="toggleArchiveInvite('${esc(inv.id)}', ${!isArch})">${isArch ? '♻️ 取消归档' : '📦 归档'}</button>
-        </div>
-      </div>
-    </div>`;
-  }).join('');
+  box.innerHTML = `<div class="scroll-table tall"><table>
+    <thead>
+      <tr>
+        <th>邀请码</th>
+        <th>级别</th>
+        <th>绑定域名 / 子域</th>
+        <th>已用</th>
+        <th>申请记录</th>
+        <th>状态</th>
+        <th>备注</th>
+        <th style="text-align:right;">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${list.map(inv => {
+        const isL2 = Number(inv.level) === 2;
+        const isArch = Boolean(inv.archived);
+        const isExh = isInviteExhausted(inv);
+        const maxTxt = inv.max_uses > 0 ? `${inv.used_count} / ${inv.max_uses}` : `${inv.used_count} / 不限`;
+        const appsCnt = (inv.applications || []).length;
+        return `<tr style="cursor:pointer;${isArch || isExh ? 'opacity:.72;' : ''}" onclick="openInviteDetail('${escJs(inv.id)}')">
+          <td style="white-space:nowrap;"><span class="inv-code-txt" style="font-size:13px;padding:2px 8px;">${esc(inv.code)}</span></td>
+          <td style="white-space:nowrap;">${isL2 ? '<span class="badge badge-ok">2️⃣ 二级自动</span>' : '<span class="badge badge-blue">1️⃣ 一级审核</span>'}</td>
+          <td style="white-space:nowrap;">${inviteScopeBadgesHtml(inv)}</td>
+          <td style="white-space:nowrap;">${esc(maxTxt)}</td>
+          <td style="white-space:nowrap;">${appsCnt} 条${inv.pending_count > 0 ? ` <span class="badge badge-warn">待审 ${inv.pending_count}</span>` : ''}</td>
+          <td style="white-space:nowrap;">${inviteStatusBadgeHtml(inv)}</td>
+          <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(inv.note || '')}">${esc(inv.note || '-')}</td>
+          <td class="actions-cell" onclick="event.stopPropagation()">
+            <button class="btn-sm" onclick="openInviteDetail('${escJs(inv.id)}')">详情</button>
+            <button class="btn-sm" onclick="copyText('${esc(inv.code)}')">复制码</button>
+            ${!isArch && !isExh ? `<button class="btn-sm" onclick="copyInviteLink('${esc(inv.code)}')">复制链接</button>` : ''}
+            <button class="btn-sm" onclick="toggleArchiveInvite('${esc(inv.id)}', ${!isArch})">${isArch ? '取消归档' : '归档'}</button>
+          </td>
+        </tr>`;
+      }).join('')}
+    </tbody>
+  </table></div>`;
 }
 
 function genCiRandomSub() {

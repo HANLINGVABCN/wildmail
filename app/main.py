@@ -577,6 +577,7 @@ async def api_ip_guard_overview(request: Request, sess: dict = Depends(_require_
     your_ip = get_client_ip(request)
     bans = ip_guard.list_bans()
     whitelist = ip_guard.list_whitelist()
+    active_bans = [b for b in bans if b.get("is_active")]
     return {
         "ok": True,
         "your_ip": your_ip,
@@ -584,6 +585,8 @@ async def api_ip_guard_overview(request: Request, sess: dict = Depends(_require_
         "env_disabled": ip_guard.is_env_disabled(),
         "config": ip_guard.get_config(),
         "bans": bans,
+        "active_ban_count": len(active_bans),
+        "active_ban_ips": [b["ip"] for b in active_bans],
         "whitelist": whitelist,
         "stats": ip_guard.get_stats(),
     }

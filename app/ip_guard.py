@@ -296,13 +296,8 @@ class IPGuard:
                 self._bans.pop(k, None)
 
         if expired_keys:
-            try:
-                conn = db.get_conn()
-                conn.executemany("DELETE FROM ip_bans WHERE ip = ?", [(k,) for k in expired_keys])
-                conn.commit()
-                conn.close()
-            except Exception:
-                pass
+            # Keep expired bans in SQLite as history (status shown as '已过期' in UI); only evict from active memory cache
+            pass
 
         if matched_key:
             try:
@@ -406,19 +401,41 @@ class IPGuard:
         self._ensure_loaded()
         now = int(time.time())
         conn = db.get_conn()
-        conn.execute("DELETE FROM ip_bans WHERE expires_at > 0 AND expires_at <= ?", (now,))
         rows = conn.execute("SELECT * FROM ip_bans ORDER BY created_at DESC").fetchall()
-        conn.commit()
         conn.close()
         res = []
+        active_map: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            d = dict(r)
+            is_active = (d["expires_at"] == 0) or (d["expires_at"] > now)
+            d["is_active"] = is_active
+            if d["expires_at"] == 0:
+                d["remaining_sec"] = -1
+            elif is_active:
+                d["remaining_sec"] = max(1, d["expires_at"] - now)
+            else:
+                d["remaining_sec"] = 0
+            if is_active:
+                active_map[d["ip"]] = d
+            res.append(d)
+        # Active bans first, then expired history by newest
+        res.sort(key=lambda x: (0 if x["is_active"] else 1, -int(x.get("created_at") or 0)))
         with self._lock:
-            self._bans = {}
-            for r in rows:
-                d = dict(r)
-                self._bans[d["ip"]] = d
-                d["remaining_sec"] = max(0, d["expires_at"] - now) if d["expires_at"] > 0 else -1
-                res.append(d)
+            self._bans = active_map
         return res
+
+    def is_ip_currently_banned(self, client_ip: str) -> bool:
+        if not client_ip or client_ip == "unknown":
+            return False
+        self._ensure_loaded()
+        now = int(time.time())
+        with self._lock:
+            for entry, rec in self._bans.items():
+                if rec["expires_at"] > 0 and rec["expires_at"] <= now:
+                    continue
+                if _ip_matches_entry(client_ip, entry):
+                    return True
+        return False
 
     def add_whitelist(self, ip_raw: str, note: str = "") -> dict[str, Any]:
         self._ensure_loaded()
@@ -699,18 +716,42 @@ class IPGuard:
         now = int(time.time())
         since_24h = now - 86400
         conn = db.get_conn()
-        total_24h = conn.execute(
-            "SELECT COUNT(*) AS c FROM ip_access_logs WHERE created_at >= ?", (since_24h,)
-        ).fetchone()["c"]
-        suspicious_24h = conn.execute(
-            "SELECT COUNT(*) AS c FROM ip_access_logs WHERE created_at >= ? AND event_type != 'access'",
-            (since_24h,),
-        ).fetchone()["c"]
-        blocked_24h = conn.execute(
-            "SELECT COUNT(*) AS c FROM ip_access_logs WHERE created_at >= ? AND event_type IN ('banned_block', 'auto_ban')",
-            (since_24h,),
-        ).fetchone()["c"]
-        top_ips = conn.execute(
+        total_24h = int(
+            conn.execute("SELECT COUNT(*) AS c FROM ip_access_logs WHERE created_at >= ?", (since_24h,)).fetchone()["c"]
+        )
+        suspicious_24h = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM ip_access_logs WHERE created_at >= ? AND event_type != 'access'",
+                (since_24h,),
+            ).fetchone()["c"]
+        )
+        blocked_24h = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM ip_access_logs WHERE created_at >= ? AND event_type IN ('banned_block', 'auto_ban')",
+                (since_24h,),
+            ).fetchone()["c"]
+        )
+        # Reconcile throttled banned_block hits from ip_bans so total/alert/blocked counts are always >= real hit_count
+        logged_blocks_by_ip = {
+            r["ip"]: int(r["c"])
+            for r in conn.execute(
+                "SELECT ip, COUNT(*) AS c FROM ip_access_logs WHERE created_at >= ? AND event_type = 'banned_block' GROUP BY ip",
+                (since_24h,),
+            ).fetchall()
+        }
+        ban_rows = conn.execute("SELECT ip, hit_count, created_at FROM ip_bans").fetchall()
+        extra_by_ip: dict[str, int] = {}
+        extra_total = 0
+        for b in ban_rows:
+            bhits = int(b["hit_count"] or 0)
+            if bhits > 0:
+                logged = logged_blocks_by_ip.get(b["ip"], 0)
+                delta = max(0, bhits - logged)
+                if delta > 0:
+                    extra_by_ip[b["ip"]] = delta
+                    extra_total += delta
+
+        top_rows = conn.execute(
             """
             SELECT ip,
                    COUNT(*) AS req_count,
@@ -720,16 +761,27 @@ class IPGuard:
             WHERE created_at >= ?
             GROUP BY ip
             ORDER BY alert_count DESC, req_count DESC
-            LIMIT 10
+            LIMIT 30
             """,
             (since_24h,),
         ).fetchall()
         conn.close()
+
+        top_ips = []
+        for r in top_rows:
+            d = dict(r)
+            delta = extra_by_ip.get(d["ip"], 0)
+            d["req_count"] = int(d["req_count"] or 0) + delta
+            d["alert_count"] = int(d["alert_count"] or 0) + delta
+            d["is_banned"] = self.is_ip_currently_banned(d["ip"])
+            top_ips.append(d)
+        top_ips.sort(key=lambda x: (-x["alert_count"], -x["req_count"]))
+
         return {
-            "total_24h": int(total_24h),
-            "suspicious_24h": int(suspicious_24h),
-            "blocked_24h": int(blocked_24h),
-            "top_ips": [dict(r) for r in top_ips],
+            "total_24h": total_24h + extra_total,
+            "suspicious_24h": suspicious_24h + extra_total,
+            "blocked_24h": blocked_24h + extra_total,
+            "top_ips": top_ips,
         }
 
 
