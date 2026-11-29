@@ -337,6 +337,19 @@ def delete_other_panel_admin_sessions(keep_token: str = "") -> None:
     conn.close()
 
 
+def delete_other_super_admin_sessions(keep_token: str = "") -> None:
+    conn = get_conn()
+    if keep_token:
+        conn.execute(
+            "DELETE FROM sessions WHERE (role = 'super_admin' OR mailbox_email IS NULL OR mailbox_email = '') AND token != ?",
+            (keep_token,),
+        )
+    else:
+        conn.execute("DELETE FROM sessions WHERE (role = 'super_admin' OR mailbox_email IS NULL OR mailbox_email = '')")
+    conn.commit()
+    conn.close()
+
+
 def record_recent_sender(address: str) -> None:
     addr = address.strip().lower()
     if not addr or "@" not in addr:

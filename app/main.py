@@ -441,6 +441,7 @@ async def setup_enable_2fa(req: CodeReq, sess: dict = Depends(_require_super_adm
     if not pyotp.TOTP(secret).verify(code, valid_window=1):
         raise HTTPException(status_code=400, detail="验证码不正确，请核对手机验证器时间后重试")
     db.set_setting("totp_enabled", True)
+    db.delete_other_super_admin_sessions(keep_token=sess.get("token", ""))
     return {"ok": True, "totp_enabled": True}
 
 
@@ -466,9 +467,9 @@ async def disable_2fa(req: CodeReq, sess: dict = Depends(_require_super_admin)) 
     if not pyotp.TOTP(secret).verify(re.sub(r"\s+", "", req.code), valid_window=1):
         raise HTTPException(status_code=400, detail="验证码错误")
     db.set_setting("totp_enabled", False)
-    # Rotate secret for next time and revoke other panel admin sessions
+    # Rotate secret for next time and revoke all other super_admin sessions
     db.set_secret_setting("totp_secret", pyotp.random_base32())
-    db.delete_other_panel_admin_sessions(keep_token=sess.get("token", ""))
+    db.delete_other_super_admin_sessions(keep_token=sess.get("token", ""))
     return {"ok": True, "totp_enabled": False}
 
 
@@ -558,13 +559,14 @@ async def login(req: LoginReq, request: Request, response: Response) -> dict[str
         if mb_pass and secrets.compare_digest(req.password, mb_pass):
             limiter.clear("login_pair", ident_key)
             role = db.normalize_role(mb.get("role"), mb.get("is_admin"))
-            token = db.create_session(mb["email"], pending_2fa=False, role=role, mailbox_email=mb["email"])
+            need_2fa = bool(db.get_setting("totp_enabled", False)) if role == "super_admin" else False
+            token = db.create_session(mb["email"], pending_2fa=need_2fa, role=role, mailbox_email=mb["email"])
             response.set_cookie(
                 "wildmail_session", token, httponly=True, secure=use_secure, samesite="lax", max_age=86400 * 7
             )
             return {
                 "ok": True,
-                "pending_2fa": False,
+                "pending_2fa": need_2fa,
                 "role": role,
                 "role_rank": db.role_rank(role),
                 "mailbox_email": mb["email"],
@@ -585,6 +587,12 @@ async def verify_login_2fa(
     sess = db.get_session(wildmail_session or "")
     if not sess:
         raise HTTPException(status_code=401, detail="会话已过期，请重新登录")
+    mb_email = (sess.get("mailbox_email") or "").strip().lower()
+    if mb_email:
+        mb = _get_mailbox(mb_email)
+        if not mb or db.normalize_role(mb.get("role"), mb.get("is_admin")) != "super_admin":
+            db.delete_session(sess["token"])
+            raise HTTPException(status_code=401, detail="账号权限已变更，请重新登录")
     tok_key = sess["token"]
     limiter.check_not_locked("2fa_tok", tok_key, limit=5, window_sec=600, detail="2FA 验证连续失败，请重新登录")
     secret = db.get_secret_setting("totp_secret", "")

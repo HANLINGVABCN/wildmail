@@ -1500,7 +1500,7 @@ async function enterApp() {
   const role = userRole();
   const rm = roleMeta(role);
   const roleEl = document.getElementById('sb-role');
-  if (role === 'super_admin' && S.status.login_type === 'panel_admin' && S.status.totp_enabled) {
+  if (role === 'super_admin' && S.status.totp_enabled) {
     roleEl.textContent = '👑 系统管理员 · 2FA';
   } else {
     roleEl.textContent = rm.label;
