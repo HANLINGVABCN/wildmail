@@ -163,6 +163,7 @@ def init_db() -> None:
             code TEXT UNIQUE NOT NULL,
             level INTEGER NOT NULL DEFAULT 1,
             domain TEXT NOT NULL DEFAULT '',
+            allow_subdomain INTEGER NOT NULL DEFAULT 1,
             max_uses INTEGER NOT NULL DEFAULT 0,
             used_count INTEGER NOT NULL DEFAULT 0,
             note TEXT NOT NULL DEFAULT '',
@@ -251,6 +252,10 @@ def init_db() -> None:
         cur.execute("UPDATE mailboxes SET role = 'user' WHERE is_admin = 0 OR is_admin IS NULL")
     if "signature" not in mb_cols:
         cur.execute("ALTER TABLE mailboxes ADD COLUMN signature TEXT NOT NULL DEFAULT ''")
+
+    inv_cols = {r["name"] for r in cur.execute("PRAGMA table_info(invite_codes)").fetchall()}
+    if "allow_subdomain" not in inv_cols:
+        cur.execute("ALTER TABLE invite_codes ADD COLUMN allow_subdomain INTEGER NOT NULL DEFAULT 1")
 
     # Normalize legacy session roles safely
     cur.execute("UPDATE sessions SET role = 'super_admin' WHERE role = 'admin' AND (mailbox_email IS NULL OR mailbox_email = '')")

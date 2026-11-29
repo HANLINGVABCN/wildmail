@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 import db
-from security import get_client_ip, is_https_request, limiter
+from security import get_client_ip, is_https_request, limiter, normalize_subdomain
 from stalwart import StalwartClient, StalwartError
 
 
@@ -87,7 +87,12 @@ def _validate_invite_usable(invite: Optional[dict[str, Any]]) -> dict[str, Any]:
     return invite
 
 
-def _validate_desired_mailbox(localpart: str, domain: str, invite: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
+def _validate_desired_mailbox(
+    localpart: str,
+    domain: str,
+    invite: dict[str, Any],
+    subdomain: str = "",
+) -> tuple[str, str, dict[str, Any]]:
     lp = (localpart or "").strip().lower()
     if not LOCALPART_RE.match(lp):
         raise HTTPException(status_code=400, detail="邮箱前缀需为 2–49 位小写字母、数字、点、下划线或连字符，且以字母或数字开头")
@@ -98,9 +103,16 @@ def _validate_desired_mailbox(localpart: str, domain: str, invite: dict[str, Any
     dom_row = _get_domain(dom)
     if not dom_row:
         raise HTTPException(status_code=404, detail="目标域名不存在")
-    desired = f"{lp}@{dom_row['domain']}"
+    try:
+        sub = normalize_subdomain(subdomain)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if sub and not bool(invite.get("allow_subdomain", 1)):
+        raise HTTPException(status_code=400, detail="该邀请码不允许自定义子域名，请留空使用主域注册")
+    mail_dom = f"{sub}.{dom_row['domain']}" if sub else dom_row["domain"]
+    desired = f"{lp}@{mail_dom}"
     if _get_mailbox(desired):
-        raise HTTPException(status_code=400, detail=f"邮箱 {desired} 已被使用，请换一个前缀")
+        raise HTTPException(status_code=400, detail=f"邮箱 {desired} 已被使用，请换一个前缀或子域名")
     conn = db.get_conn()
     dup_pending = conn.execute(
         "SELECT id FROM registration_applications WHERE LOWER(desired_email) = ? AND status = 'pending'",
@@ -147,10 +159,19 @@ async def _provision_ordinary_mailbox(
 ) -> None:
     if _get_mailbox(desired_email):
         raise HTTPException(status_code=400, detail=f"邮箱 {desired_email} 已存在")
+    target_domain_id = dom_row["stalwart_domain_id"]
+    mail_dom = desired_email.strip().lower().split("@", 1)[1]
+    if mail_dom != dom_row["domain"].lower():
+        sub_dom_obj = await stalwart.ensure_domain(
+            mail_dom,
+            catchall_address=dom_row.get("catchall_target") or None,
+            is_subdomain=True,
+        )
+        target_domain_id = sub_dom_obj["id"]
     acct_obj = await stalwart.ensure_user_account(
         email_addr=desired_email,
         password=password,
-        domain_id=dom_row["stalwart_domain_id"],
+        domain_id=target_domain_id,
         display_name=display_name or desired_email.split("@", 1)[0],
         is_admin=False,
     )
@@ -218,6 +239,7 @@ class SendRegCodeReq(BaseModel):
     code: str
     localpart: str
     domain: str
+    subdomain: str = ""
     contact_email: str
 
 
@@ -225,6 +247,7 @@ class SubmitRegisterReq(BaseModel):
     code: str
     localpart: str
     domain: str
+    subdomain: str = ""
     password: str
     display_name: str = ""
     contact_email: str = ""
@@ -235,6 +258,7 @@ class SubmitRegisterReq(BaseModel):
 class CreateInviteReq(BaseModel):
     level: int = 1
     domain: str = ""
+    allow_subdomain: bool = True
     max_uses: int = 0
     note: str = ""
     custom_code: str = ""
@@ -267,6 +291,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
             "code": inv["code"],
             "level": int(inv["level"]),
             "domains": allowed,
+            "allow_subdomain": bool(inv.get("allow_subdomain", 1)),
             "remaining": remaining,
             "note": inv.get("note") or "",
         }
@@ -279,7 +304,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         if int(inv["level"]) != 2:
             raise HTTPException(status_code=400, detail="一级邀请码无需发送验证码，直接提交申请等待管理员审核即可")
         limiter.check_and_hit("reg_code_inv", inv["id"], limit=20, window_sec=3600, detail="该邀请码短期内发码次数过多")
-        _, desired, dom_row = _validate_desired_mailbox(req.localpart, req.domain, inv)
+        _, desired, dom_row = _validate_desired_mailbox(req.localpart, req.domain, inv, req.subdomain)
         contact = (req.contact_email or "").strip().lower()
         if not EMAIL_RE.match(contact):
             raise HTTPException(status_code=400, detail="请填写有效的联系邮箱以接收验证码")
@@ -341,7 +366,7 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         limiter.check_and_hit("reg_submit_ip", client_ip, limit=10, window_sec=3600, detail="当前 IP 提交注册次数过多")
         inv = _validate_invite_usable(_get_invite_by_code(req.code))
         level = int(inv["level"])
-        lp, desired, dom_row = _validate_desired_mailbox(req.localpart, req.domain, inv)
+        lp, desired, dom_row = _validate_desired_mailbox(req.localpart, req.domain, inv, req.subdomain)
         password = req.password.strip()
         if len(password) < 6:
             raise HTTPException(status_code=400, detail="登录密码至少需要 6 位")
@@ -567,10 +592,10 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         conn = db.get_conn()
         conn.execute(
             """
-            INSERT INTO invite_codes (id, code, level, domain, max_uses, used_count, note, archived, archived_at, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?)
+            INSERT INTO invite_codes (id, code, level, domain, allow_subdomain, max_uses, used_count, note, archived, archived_at, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?)
             """,
-            (inv_id, code, level, dom, max_uses, note, sess.get("username") or "admin", now),
+            (inv_id, code, level, dom, 1 if req.allow_subdomain else 0, max_uses, note, sess.get("username") or "admin", now),
         )
         conn.commit()
         conn.close()

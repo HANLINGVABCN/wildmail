@@ -27,6 +27,7 @@ from security import (
     get_client_ip,
     is_https_request,
     limiter,
+    normalize_subdomain,
     safe_attachment_media_type,
 )
 from stalwart import STALWART_URL, StalwartClient, StalwartError
@@ -1309,6 +1310,7 @@ async def api_list_mailboxes(sess: dict = Depends(_require_admin)) -> dict[str, 
 class CreateMailboxReq(BaseModel):
     localpart: str
     domain: str
+    subdomain: str = ""
     password: str
     display_name: str = ""
     role: Optional[str] = None
@@ -1326,7 +1328,12 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
     lp = re.sub(r"[^a-z0-9._-]", "", req.localpart.strip().lower())
     if not lp or len(req.password) < 6:
         raise HTTPException(status_code=400, detail="邮箱前缀无效或密码少于 6 位")
-    email_addr = f"{lp}@{dom_row['domain']}"
+    try:
+        sub = normalize_subdomain(req.subdomain)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    mail_dom = f"{sub}.{dom_row['domain']}" if sub else dom_row["domain"]
+    email_addr = f"{lp}@{mail_dom}"
     if _get_mailbox(email_addr):
         raise HTTPException(status_code=400, detail=f"邮箱 {email_addr} 已存在")
 
@@ -1347,10 +1354,18 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
     is_admin_flag = 1 if target_role in ("super_admin", "admin") else 0
 
     try:
+        target_domain_id = dom_row["stalwart_domain_id"]
+        if sub:
+            sub_dom_obj = await stalwart.ensure_domain(
+                mail_dom,
+                catchall_address=dom_row.get("catchall_target") or None,
+                is_subdomain=True,
+            )
+            target_domain_id = sub_dom_obj["id"]
         acct_obj = await stalwart.ensure_user_account(
             email_addr=email_addr,
             password=req.password,
-            domain_id=dom_row["stalwart_domain_id"],
+            domain_id=target_domain_id,
             display_name=req.display_name or lp,
             is_admin=(target_role == "super_admin"),
         )
@@ -1485,6 +1500,17 @@ async def api_delete_mailbox(email_addr: str, sess: dict = Depends(_require_admi
     conn.execute("DELETE FROM mailboxes WHERE email = ?", (mb["email"],))
     conn.commit()
     conn.close()
+    # Clean up empty child subdomain in Stalwart if no other mailbox uses it
+    try:
+        del_dom = mb["email"].strip().lower().split("@", 1)[1]
+        base_dom = (mb.get("domain") or "").strip().lower()
+        if del_dom != base_dom:
+            remaining = _get_all_mailboxes()
+            still_used = any((m.get("email") or "").strip().lower().endswith("@" + del_dom) for m in remaining)
+            if not still_used:
+                await stalwart.delete_domain_by_name(del_dom)
+    except Exception:
+        pass
     try:
         await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
     except Exception:

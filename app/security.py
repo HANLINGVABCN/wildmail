@@ -149,6 +149,19 @@ def build_content_disposition(filename: Optional[str]) -> str:
     return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
+_SUBDOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+
+
+def normalize_subdomain(raw: Optional[str]) -> str:
+    """Validate and normalize an optional subdomain label (e.g. 'vip' or 'a.b.c'). Empty string means root domain."""
+    s = (raw or "").strip().lower().strip(".")
+    if not s:
+        return ""
+    if len(s) > 120 or not _SUBDOMAIN_RE.match(s):
+        raise ValueError("子域名格式无效：仅支持小写字母、数字、连字符和点（例如 vip 或 a.b），且每段首尾需为字母或数字")
+    return s
+
+
 def safe_attachment_media_type(ctype: Optional[str]) -> str:
     base = (ctype or "application/octet-stream").split(";", 1)[0].strip().lower()
     if not base or "/" not in base or base in _DANGEROUS_DOWNLOAD_MIMES:

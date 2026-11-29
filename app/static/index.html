@@ -111,19 +111,52 @@
   .toast.ok { background: #059669; } .toast.err { background: #dc2626; } .toast.info { background: #4f46e5; }
   @keyframes fadeSlideIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
 
-  /* Auth & Setup */
+  /* Auth & Setup — Modern Ambient Mesh & Glass Card */
   .auth-wrap {
-    min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 24px;
+    min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 28px 20px;
+    position: relative; overflow: hidden;
     background:
-      radial-gradient(circle at 18% 18%, rgba(79, 70, 229, 0.14) 0%, transparent 48%),
-      radial-gradient(circle at 82% 80%, rgba(37, 99, 235, 0.13) 0%, transparent 48%),
-      #f3f5fa;
+      radial-gradient(ellipse 65% 55% at 15% 15%, rgba(99, 102, 241, 0.22) 0%, transparent 60%),
+      radial-gradient(ellipse 60% 50% at 85% 82%, rgba(37, 99, 235, 0.20) 0%, transparent 58%),
+      radial-gradient(ellipse 50% 45% at 80% 15%, rgba(168, 85, 247, 0.12) 0%, transparent 55%),
+      linear-gradient(160deg, #f0f4ff 0%, #f8fafc 52%, #eef2ff 100%);
+  }
+  .auth-wrap::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0.45;
+    background-image: radial-gradient(rgba(79, 70, 229, 0.14) 1px, transparent 1px);
+    background-size: 24px 24px;
   }
   .auth-card {
-    width: 100%; max-width: 440px; background: rgba(255, 255, 255, 0.96);
-    border: 1px solid rgba(255, 255, 255, 0.9);
-    border-radius: 20px; padding: 32px 30px; box-shadow: var(--shadow-lg), 0 0 0 1px rgba(15, 23, 42, 0.05);
-    backdrop-filter: blur(12px); animation: fadeSlideIn .22s ease-out;
+    position: relative; z-index: 1;
+    width: 100%; max-width: 440px; background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.95);
+    border-radius: 22px; padding: 36px 34px 30px;
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.10), 0 4px 16px rgba(79, 70, 229, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.045);
+    backdrop-filter: blur(18px); animation: fadeSlideIn .24s ease-out;
+  }
+  .auth-hero { text-align: center; margin-bottom: 24px; }
+  .auth-hero-icon {
+    width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 14px;
+    background: linear-gradient(135deg, #6366f1 0%, #2563eb 100%);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 26px; box-shadow: 0 10px 26px rgba(79, 70, 229, 0.34);
+  }
+  .auth-hero-title { font-size: 23px; font-weight: 800; letter-spacing: -.025em; color: #0f172a; margin: 0 0 4px; }
+  .auth-hero-sub { color: var(--muted); font-size: 13px; margin: 0; }
+  .auth-divider {
+    display: flex; align-items: center; gap: 10px; margin: 20px 0 14px;
+    color: #94a3b8; font-size: 12px;
+  }
+  .auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: #e5e9f2; }
+  .auth-secondary-link {
+    display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%;
+    padding: 10px 14px; border-radius: 11px; border: 1px solid #dbe2ee; background: #f8fafc;
+    color: #334155; font-size: 13px; font-weight: 600; text-decoration: none; transition: all .16s;
+  }
+  .auth-secondary-link:hover { background: var(--primary-soft); border-color: rgba(79, 70, 229, 0.25); color: var(--primary); }
+  .auth-otp-input {
+    text-align: center; font-size: 24px !important; font-weight: 700; letter-spacing: 0.38em;
+    padding: 13px 14px !important; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   }
   .brand-emblem {
     width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
@@ -363,20 +396,23 @@
   .dom-pill .pill-cnt.has-unread { background: #ef4444; color: #fff; }
   .dom-pill.active .pill-cnt.has-unread { background: #fff; color: var(--primary); }
 
-  .wm-shell { display: grid; grid-template-columns: 192px 378px 1fr; gap: 12px; flex: 1; min-height: 0; }
+  .wm-shell { display: grid; grid-template-columns: 178px 320px minmax(0, 1fr); gap: 12px; flex: 1; min-height: 0; }
+  .wm-shell.wide-reading { grid-template-columns: minmax(0, 1fr); }
+  .wm-shell.wide-reading .wm-folders-wrap,
+  .wm-shell.wide-reading .wm-list-pane { display: none; }
   .wm-pane { background: #fff; border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow); min-height: 0; }
   .wm-folders-wrap { padding: 12px 10px; display: flex; flex-direction: column; gap: 10px; height: 100%; }
   .wm-folders { overflow-y: auto; flex: 1; }
   .wm-folder {
-    display: flex; justify-content: space-between; align-items: center; padding: 8.5px 11px;
-    border-radius: 9px; cursor: pointer; font-size: 13px; margin-bottom: 3px; color: #334155; transition: all .13s; white-space: nowrap;
+    display: flex; justify-content: space-between; align-items: center; padding: 8px 10px;
+    border-radius: 9px; cursor: pointer; font-size: 13px; margin-bottom: 2px; color: #334155; transition: all .13s; white-space: nowrap;
   }
   .wm-folder:hover { background: #f1f5f9; color: var(--text); }
   .wm-folder.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
   .wm-list { overflow-y: auto; flex: 1; -webkit-overflow-scrolling: touch; }
   .wm-row {
-    display: flex; align-items: flex-start; gap: 11px;
-    padding: 12px 14px; border-bottom: 1px solid #eef2f7; cursor: pointer;
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 11px 12px; border-bottom: 1px solid #eef2f7; cursor: pointer;
     border-left: 3px solid transparent; transition: background .13s, border-color .13s;
   }
   .wm-row:hover { background: #f8faff; }
@@ -384,35 +420,67 @@
   .wm-row.active { background: var(--primary-soft); border-left-color: var(--primary); }
   .wm-row.unread .wm-subj { font-weight: 700; color: #0f172a; }
   .wm-avatar {
-    width: 34px; height: 34px; border-radius: 999px; flex-shrink: 0; margin-top: 2px;
-    display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px;
+    width: 32px; height: 32px; border-radius: 999px; flex-shrink: 0; margin-top: 2px;
+    display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12.5px;
   }
   .wm-row-content { flex: 1; min-width: 0; }
-  .unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); display: inline-block; margin-right: 6px; flex-shrink: 0; }
+  .unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); display: inline-block; margin-right: 5px; flex-shrink: 0; }
   .star-btn { cursor: pointer; font-size: 15px; opacity: .3; transition: opacity .12s, transform .12s; padding: 2px; }
   .star-btn:hover { opacity: .8; transform: scale(1.1); }
   .star-btn.on { opacity: 1; color: #f59e0b; }
   .wm-row-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); gap: 6px; }
-  .wm-subj { font-size: 13.5px; margin: 2px 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1e293b; }
-  .wm-meta-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .wm-subj { font-size: 13px; margin: 2px 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1e293b; }
+  .wm-meta-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
   .wm-to-chip {
-    display: inline-block; max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     font-size: 11px; font-weight: 600; color: var(--primary); background: var(--primary-soft); border: 1px solid rgba(79,70,229,.16);
     padding: 1px 6px; border-radius: 6px; flex-shrink: 0;
   }
-  .wm-prev { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-  .wm-detail-head { padding: 16px 20px; border-bottom: 1px solid var(--border); background: #fafbff; }
-  .wm-detail-body { flex: 1; overflow: auto; padding: 18px 20px; -webkit-overflow-scrolling: touch; }
-  .wm-iframe { width: 100%; min-height: 360px; border: none; background: #fff; display: block; }
+  .wm-prev { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+
+  /* Redesigned Spacious Webmail Reader */
+  .wm-reader-toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 9px 14px; border-bottom: 1px solid var(--border); background: #fff; flex-shrink: 0;
+  }
+  .wm-reader-toolbar-left, .wm-reader-toolbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .wm-more-wrap { position: relative; }
+  .wm-more-menu {
+    position: absolute; right: 0; top: calc(100% + 6px); min-width: 210px; z-index: 60;
+    background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 6px;
+    box-shadow: 0 16px 38px rgba(15, 23, 42, 0.16); animation: fadeSlideIn .14s ease-out;
+  }
+  .wm-more-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: transparent;
+    padding: 8px 10px; border-radius: 8px; font-size: 12.5px; color: var(--text); justify-content: flex-start;
+  }
+  .wm-more-item:hover { background: #f1f5f9; transform: none; }
+  .wm-more-item.danger { color: var(--danger); }
+  .wm-more-item.danger:hover { background: var(--danger-soft); }
+  .wm-more-sep { height: 1px; background: #eef2f7; margin: 5px 4px; }
+  .wm-reader-scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; }
+  .wm-detail-head { padding: 16px 22px 14px; border-bottom: 1px solid #eef2f7; background: #fcfdff; }
+  .wm-detail-subj { margin: 0 0 12px; font-size: 18px; font-weight: 700; letter-spacing: -.015em; line-height: 1.35; color: #0f172a; word-break: break-word; }
+  .wm-sender-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .wm-sender-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .wm-sender-name { font-weight: 700; font-size: 13.5px; color: #0f172a; }
+  .wm-sender-addr { font-size: 12px; color: var(--muted); word-break: break-all; }
+  .wm-meta-compact { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 9px; font-size: 12px; color: var(--muted); }
+  .wm-meta-extra {
+    margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafc;
+    border: 1px solid #e5e9f2; font-size: 12px; line-height: 1.75; color: #475569;
+  }
+  .wm-detail-body { padding: 18px 22px 28px; min-height: 260px; }
+  .wm-iframe { width: 100%; min-height: 420px; border: none; background: #fff; display: block; }
   .wm-mobile-back {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
     padding: 10px 12px; border-bottom: 1px solid var(--border); background: #fff; flex-shrink: 0;
   }
 
-  /* Tablet Narrow Desktop (861px - 1180px) */
-  @media (max-width: 1180px) and (min-width: 861px) {
-    .sidebar { width: 196px; }
-    .wm-shell { grid-template-columns: 164px 310px 1fr; }
+  /* Tablet Narrow Desktop (861px - 1260px) */
+  @media (max-width: 1260px) and (min-width: 861px) {
+    .sidebar { width: 192px; }
+    .wm-shell { grid-template-columns: 158px 276px minmax(0, 1fr); }
   }
 
   /* Android & Mobile Optimization (<= 860px) — Same Dark Sidebar as Drawer, No Extra Top/Bottom Bars */
@@ -665,48 +733,60 @@
 <!-- 2. LOGIN VIEW -->
 <div id="view-login" class="auth-wrap hidden">
   <div class="auth-card">
-    <div class="brand"><span class="brand-emblem">📮</span><span>WildMail</span></div>
-    <div class="subtitle">请登录您的账号</div>
+    <div class="auth-hero">
+      <div class="auth-hero-icon">📮</div>
+      <h1 class="auth-hero-title">WildMail</h1>
+      <p class="auth-hero-sub">泛子域自建邮局 · 安全管理与网页邮箱</p>
+    </div>
     <div id="login-step-1">
       <label class="field">
-        <span>账号</span>
-        <input id="lg-user" autocomplete="username" placeholder="请输入账号" onkeydown="if(event.key==='Enter')document.getElementById('lg-pass').focus()" />
+        <span>账号 / 邮箱地址</span>
+        <input id="lg-user" autocomplete="username" placeholder="管理员账号或完整邮箱地址" onkeydown="if(event.key==='Enter')document.getElementById('lg-pass').focus()" />
       </label>
       <label class="field">
-        <span>密码</span>
+        <span>登录密码</span>
         <div class="pw-wrap">
-          <input id="lg-pass" type="password" autocomplete="current-password" placeholder="请输入密码" onkeydown="if(event.key==='Enter')doLogin()" />
+          <input id="lg-pass" type="password" autocomplete="current-password" placeholder="请输入登录密码" onkeydown="if(event.key==='Enter')doLogin()" />
           <button type="button" class="pw-eye" onclick="togglePwVis('lg-pass', this)" title="显示/隐藏密码">👁</button>
         </div>
       </label>
-      <button class="btn-primary" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doLogin()">登 录</button>
-      <div style="margin-top:16px;text-align:center;font-size:13px;">
-        <a href="#/register" style="color:var(--primary);text-decoration:none;font-weight:500;">使用邀请码注册邮箱 →</a>
-      </div>
+      <button class="btn-primary" style="width:100%;padding:11px 16px;font-size:14.5px;border-radius:11px;margin-top:4px;" onclick="doLogin()">安全登录</button>
+      <div class="auth-divider">或</div>
+      <a class="auth-secondary-link" href="#/register">🎟️ 使用邀请码注册专属邮箱 →</a>
     </div>
     <div id="login-step-2" class="hidden">
-      <div class="muted" style="margin-bottom:12px;">账号已开启二次验证，请输入验证器里的 6 位动态码：</div>
-      <label class="field"><span>2FA 验证码</span><input id="lg-code" maxlength="8" placeholder="6 位数字" onkeydown="if(event.key==='Enter')doLogin2FA()" /></label>
-      <button class="btn-primary" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doLogin2FA()">确认验证</button>
+      <div style="text-align:center;margin-bottom:16px;">
+        <span class="badge badge-blue" style="margin-bottom:8px;">🛡️ 二次验证保护</span>
+        <div class="muted">请输入验证器 App 中的 6 位动态验证码</div>
+      </div>
+      <label class="field">
+        <input id="lg-code" class="auth-otp-input" inputmode="numeric" maxlength="6" placeholder="000000" onkeydown="if(event.key==='Enter')doLogin2FA()" />
+      </label>
+      <button class="btn-primary" style="width:100%;padding:11px 16px;font-size:14.5px;border-radius:11px;" onclick="doLogin2FA()">确认验证并进入</button>
+      <div style="margin-top:14px;text-align:center;">
+        <button type="button" class="btn-ghost btn-sm" onclick="document.getElementById('login-step-2').classList.add('hidden');document.getElementById('login-step-1').classList.remove('hidden');">← 返回重新输入账号</button>
+      </div>
     </div>
   </div>
 </div>
 
-<!-- 2B. PUBLIC REGISTER VIEW (INVITE CODE) -->
+<!-- 2B. PUBLIC REGISTER VIEW (INVITE CODE + ARBITRARY SUBDOMAIN) -->
 <div id="view-register" class="auth-wrap hidden">
-  <div class="auth-card" style="max-width:480px;">
-    <div class="brand"><span class="brand-emblem">📮</span><span>注册邮箱</span></div>
-    <div class="subtitle">输入邀请码申请或开通独立邮箱账号</div>
+  <div class="auth-card" style="max-width:520px;">
+    <div class="auth-hero" style="margin-bottom:20px;">
+      <div class="auth-hero-icon" style="width:48px;height:48px;font-size:22px;border-radius:14px;">🎟️</div>
+      <h1 class="auth-hero-title" style="font-size:21px;">邀请码注册邮箱</h1>
+      <p class="auth-hero-sub">支持主域或自定义任意子域名独立邮箱</p>
+    </div>
 
     <div id="reg-step-1">
       <label class="field">
         <span>邀请码</span>
-        <input id="reg-code" placeholder="请输入邀请码，如 ABCD-1234" style="text-transform:uppercase;letter-spacing:.05em;" onkeydown="if(event.key==='Enter')doCheckInvite()" />
+        <input id="reg-code" placeholder="请输入邀请码，如 ABCD-1234" style="text-transform:uppercase;letter-spacing:.08em;text-align:center;font-weight:700;font-size:16px;padding:12px;" onkeydown="if(event.key==='Enter')doCheckInvite()" />
       </label>
-      <button class="btn-primary" id="btn-check-inv" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doCheckInvite()">验证邀请码 →</button>
-      <div style="margin-top:16px;text-align:center;font-size:13px;">
-        <a href="#/login" style="color:var(--muted);text-decoration:none;">← 返回登录</a>
-      </div>
+      <button class="btn-primary" id="btn-check-inv" style="width:100%;padding:11px 16px;font-size:14.5px;border-radius:11px;" onclick="doCheckInvite()">验证邀请码 →</button>
+      <div class="auth-divider">已有账号</div>
+      <a class="auth-secondary-link" href="#/login">← 返回登录页面</a>
     </div>
 
     <div id="reg-step-2" class="hidden">
@@ -716,19 +796,27 @@
       </div>
       <div id="reg-level-banner" class="reg-banner lvl-1"></div>
 
-      <label class="field">
-        <span>期望邮箱地址</span>
-        <div class="reg-email-row">
-          <input id="reg-local" placeholder="邮箱前缀，如 alice" />
-          <span style="font-weight:700;color:var(--muted);">@</span>
-          <select id="reg-domain"></select>
+      <div style="margin-bottom:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;">
+          <span style="font-size:12.5px;font-weight:600;color:#334155;">期望邮箱地址</span>
+          <button type="button" id="btn-reg-rand-sub" class="btn-sm" onclick="genRegRandomSub()">🎲 随机子域</button>
         </div>
-      </label>
+        <div class="from-builder">
+          <input id="reg-local" class="fb-prefix" placeholder="前缀，如 alice" oninput="updateRegEmailPreview()" />
+          <span class="fb-at">@</span>
+          <input id="reg-subdomain" class="fb-sub" placeholder="子域(留空即主域)" oninput="updateRegEmailPreview()" />
+          <span id="reg-dot-sep" class="fb-dot hidden">.</span>
+          <select id="reg-domain" class="fb-dom" onchange="updateRegEmailPreview()"></select>
+        </div>
+        <div style="margin-top:6px;font-size:12px;color:var(--muted);">
+          完整地址：<code id="reg-email-preview" style="color:var(--primary);background:var(--primary-soft);font-weight:600;">请填写前缀</code>
+        </div>
+      </div>
 
       <label class="field">
         <span>设置登录密码（至少 6 位）</span>
         <div class="pw-wrap">
-          <input id="reg-pass" type="password" placeholder="用于网页邮箱与客户端登录" />
+          <input id="reg-pass" type="password" placeholder="用于网页邮箱与手机/电脑客户端登录" />
           <button type="button" class="pw-eye" onclick="togglePwVis('reg-pass', this)" title="显示/隐藏密码">👁</button>
         </div>
       </label>
@@ -760,17 +848,17 @@
         </label>
       </div>
 
-      <button class="btn-primary" id="btn-submit-reg" style="width:100%;padding:10px 14px;font-size:14px;" onclick="doSubmitRegister()">提交申请</button>
+      <button class="btn-primary" id="btn-submit-reg" style="width:100%;padding:11px 16px;font-size:14.5px;border-radius:11px;" onclick="doSubmitRegister()">提交申请</button>
       <div style="margin-top:14px;text-align:center;font-size:13px;">
         <a href="#/login" style="color:var(--muted);text-decoration:none;">← 返回登录</a>
       </div>
     </div>
 
     <div id="reg-step-done" class="hidden" style="text-align:center;padding:12px 0;">
-      <div style="font-size:40px;margin-bottom:10px;">✅</div>
+      <div style="font-size:44px;margin-bottom:10px;">✅</div>
       <h3 style="margin:0 0 8px;">注册申请已提交</h3>
       <div id="reg-done-msg" class="muted" style="margin-bottom:20px;line-height:1.7;"></div>
-      <a class="btn-link btn-primary" href="#/login" style="width:100%;padding:10px;">返回登录页面</a>
+      <a class="btn-link btn-primary" href="#/login" style="width:100%;padding:11px;border-radius:11px;">返回登录页面</a>
     </div>
   </div>
 </div>
@@ -1078,25 +1166,50 @@
       </div>
     </section>
 
-    <!-- TAB 4: SETTINGS & SECURITY -->
+    <!-- TAB 4: SETTINGS & SECURITY (4 Clean Segmented Sub-Pages) -->
     <section id="tab-security" class="page-wrap hidden">
-      <div class="page-head">
+      <div class="page-head" style="margin-bottom:12px;">
         <div class="row-inline" style="gap:8px;">
           <button class="menu-toggle-btn" onclick="toggleMobileSidebar()" aria-label="打开菜单">☰</button>
           <h1>⚙️ 设置与安全</h1>
         </div>
-      </div>
-      <div class="grid-2">
-        <div class="card"><h3>🛡️ 二次验证 (TOTP 2FA)</h3><div id="sec-2fa-box"></div></div>
-        <div class="card">
-          <h3>🔐 修改面板管理员密码</h3>
-          <label class="field"><span>当前密码</span><input id="pw-old" type="password" /></label>
-          <label class="field"><span>新密码（至少 6 位）</span><input id="pw-new" type="password" /></label>
-          <button class="btn-primary btn-sm" onclick="doChangePassword()">更新管理员密码</button>
+        <div class="subtabs" style="margin:0;">
+          <a class="subtab active" data-secsub="account" href="javascript:void(0)" onclick="switchSecSubtab('account')">🔐 账号与 2FA</a>
+          <a class="subtab" data-secsub="firewall" href="javascript:void(0)" onclick="switchSecSubtab('firewall')">🧱 IP 防火墙与日志</a>
+          <a class="subtab" data-secsub="tls" href="javascript:void(0)" onclick="switchSecSubtab('tls')">🔒 TLS 与客户端</a>
+          <a class="subtab" data-secsub="ai" href="javascript:void(0)" onclick="switchSecSubtab('ai')">🤖 AI / MCP 与 API</a>
         </div>
       </div>
 
-      <div class="card" id="ip-guard-card">
+      <!-- Sec Subtab 1: Account & 2FA -->
+      <div id="secsub-account">
+        <div class="grid-2">
+          <div class="card"><h3>🛡️ 二次验证 (TOTP 2FA)</h3><div id="sec-2fa-box"></div></div>
+          <div class="card">
+            <h3>🔐 修改面板管理员密码</h3>
+            <div class="muted" style="margin-bottom:12px;">修改面板超级管理员登录密码后，其他设备上的面板会话将自动下线重登。</div>
+            <label class="field">
+              <span>当前密码</span>
+              <div class="pw-wrap">
+                <input id="pw-old" type="password" placeholder="输入当前管理员密码" />
+                <button type="button" class="pw-eye" onclick="togglePwVis('pw-old', this)" title="显示/隐藏密码">👁</button>
+              </div>
+            </label>
+            <label class="field">
+              <span>新密码（至少 6 位）</span>
+              <div class="pw-wrap">
+                <input id="pw-new" type="password" placeholder="设置新的强密码" />
+                <button type="button" class="pw-eye" onclick="togglePwVis('pw-new', this)" title="显示/隐藏密码">👁</button>
+              </div>
+            </label>
+            <button class="btn-primary" onclick="doChangePassword()">更新管理员密码</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sec Subtab 2: IP Firewall & Access Logs -->
+      <div id="secsub-firewall" class="hidden">
+        <div class="card" id="ip-guard-card">
         <h3 style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <span>🧱 IP 访问日志与自动封禁防火墙</span>
           <span class="row-inline" style="gap:6px;font-weight:400;font-size:12px;">
@@ -1257,14 +1370,20 @@
             </div>
           </div>
         </div>
+        </div>
       </div>
 
-      <div class="grid-2">
-        <div class="card"><h3>🔒 全站已签发 TLS 证书</h3><div id="tls-status-box" class="table-wrap muted">加载中...</div></div>
-        <div class="card"><h3>📱 手机 / 电脑邮件客户端连接参数</h3><div id="client-guide-box" class="table-wrap muted">请先添加一个域名。</div></div>
+      <!-- Sec Subtab 3: TLS Certs & Mail Client Guide -->
+      <div id="secsub-tls" class="hidden">
+        <div class="grid-2">
+          <div class="card"><h3>🔒 全站已签发 TLS 证书</h3><div id="tls-status-box" class="table-wrap muted">加载中...</div></div>
+          <div class="card"><h3>📱 手机 / 电脑邮件客户端连接参数</h3><div id="client-guide-box" class="table-wrap muted">请先添加一个域名。</div></div>
+        </div>
       </div>
 
-      <div class="card">
+      <!-- Sec Subtab 4: AI / MCP & API -->
+      <div id="secsub-ai" class="hidden">
+        <div class="card">
         <h3>
           <span>🤖 AI / 自动化发信与查信（内置 MCP + 跨全域名 HTTP API）</span>
           <a href="/docs" target="_blank" rel="noopener" style="font-size:12px;font-weight:500;color:var(--primary);text-decoration:none;">📖 Swagger OpenAPI 文档 ↗</a>
@@ -1315,6 +1434,7 @@
             <button class="btn-sm" onclick="copyText(document.getElementById('ai-skill-demo').textContent)">📋 复制 CLI 示例</button>
           </div>
           <pre id="ai-skill-demo"></pre>
+        </div>
         </div>
       </div>
     </section>
@@ -1367,6 +1487,10 @@
       <span>允许注册的域名</span>
       <select id="ci-domain"></select>
     </label>
+    <div class="toggle-row" style="margin-bottom:13px;">
+      <span>允许注册时自定义任意子域名（如 <code>user@任意子域.域名</code>）</span>
+      <label class="switch"><input type="checkbox" id="ci-allow-sub" checked /><span class="slider"></span></label>
+    </div>
     <div class="grid-2">
       <label class="field">
         <span>最大使用次数（0 = 不限）</span>
@@ -1417,18 +1541,37 @@
   </div>
 </div>
 
-<!-- MODAL: CREATE MAILBOX -->
+<!-- MODAL: CREATE MAILBOX (Supports Optional Arbitrary Subdomain) -->
 <div id="create-mb-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('create-mb-modal')">
-  <div class="modal modal-sm">
+  <div class="modal modal-sm" style="max-width:520px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
       <h3 style="margin:0;">➕ 新建独立邮箱账号</h3>
       <button class="btn-sm" onclick="closeModal('create-mb-modal')">✕</button>
     </div>
+    <div style="margin-bottom:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;">
+        <span style="font-size:12.5px;font-weight:600;color:#334155;">邮箱地址（可留空子域，或随便编单级/多级子域名）</span>
+        <button type="button" class="btn-sm" onclick="genCmbRandomSub()">🎲 随机子域</button>
+      </div>
+      <div class="from-builder">
+        <input id="cmb-local" class="fb-prefix" placeholder="前缀，如 work" oninput="updateCmbPreview()" />
+        <span class="fb-at">@</span>
+        <input id="cmb-sub" class="fb-sub" placeholder="子域(可留空)" oninput="updateCmbPreview()" />
+        <span id="cmb-dot-sep" class="fb-dot hidden">.</span>
+        <span id="cmb-dom-label" class="fb-dom" style="display:inline-flex;align-items:center;padding:0 11px;cursor:default;"></span>
+      </div>
+      <div style="margin-top:6px;font-size:12px;color:var(--muted);">
+        将创建：<code id="cmb-preview" style="color:var(--primary);background:var(--primary-soft);font-weight:600;">请填写前缀</code>
+        <span style="margin-left:6px;">· 子域来信自动保留根域副本并双投递到该邮箱</span>
+      </div>
+    </div>
     <label class="field">
-      <span>邮箱前缀（所属域：<code id="cmb-dom-label"></code>）</span>
-      <input id="cmb-local" placeholder="例如 work" />
+      <span>密码（至少 6 位，用于网页与客户端登录）</span>
+      <div class="pw-wrap">
+        <input id="cmb-pass" type="password" placeholder="设置登录密码" />
+        <button type="button" class="pw-eye" onclick="togglePwVis('cmb-pass', this)" title="显示/隐藏密码">👁</button>
+      </div>
     </label>
-    <label class="field"><span>密码（至少 6 位，用于网页与客户端登录）</span><input id="cmb-pass" type="password" /></label>
     <label class="field"><span>显示名称（可选）</span><input id="cmb-name" placeholder="例如 Work" /></label>
     <label class="field"><span>独立自动转发目标（可选）</span><input id="cmb-fwd" placeholder="留空不转发" /></label>
     <label class="field">
@@ -2447,6 +2590,35 @@ async function openRawEmlModal() {
   }
 }
 
+function toggleWideReading() {
+  const sh = document.getElementById('wm-container');
+  if (!sh) return;
+  S.wideReading = !S.wideReading;
+  sh.classList.toggle('wide-reading', S.wideReading);
+  const btn = document.getElementById('btn-wide-read');
+  if (btn) btn.textContent = S.wideReading ? '⇤ 还原分栏' : '⤢ 宽屏阅读';
+}
+
+function toggleReaderMoreMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const menu = document.getElementById('wm-more-menu');
+  if (!menu) return;
+  menu.classList.toggle('hidden');
+}
+
+function closeReaderMoreMenu() {
+  const menu = document.getElementById('wm-more-menu');
+  if (menu) menu.classList.add('hidden');
+}
+
+if (!window._wmMoreMenuBound) {
+  window._wmMoreMenuBound = true;
+  document.addEventListener('click', (e) => {
+    const wrap = document.getElementById('wm-more-wrap');
+    if (wrap && !wrap.contains(e.target)) closeReaderMoreMenu();
+  });
+}
+
 function renderMessageDetail(m) {
   const pane = document.getElementById('wm-detail-pane');
   const mbEmail = m._mailbox_email || '';
@@ -2456,52 +2628,92 @@ function renderMessageDetail(m) {
   let htmlBody = '', textBody = ''; const bv = m.bodyValues || {};
   for (const p of (m.htmlBody || [])) { if (bv[p.partId]) htmlBody += bv[p.partId].value; }
   for (const p of (m.textBody || [])) { if (bv[p.partId]) textBody += bv[p.partId].value; }
-  const attsHtml = (m.attachments || []).map(a => `<a href="/api/webmail/blob/${encodeURIComponent(a.blobId)}?mailbox_email=${encodeURIComponent(mbEmail)}&msg_id=${encodeURIComponent(m.id||'')}&name=${encodeURIComponent(a.name||'file')}&type=${encodeURIComponent(a.type||'application/octet-stream')}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:4px;padding:4px 10px;background:#f1f5f9;border-radius:7px;text-decoration:none;color:var(--text);font-size:12px;margin:4px 6px 0 0;">📎 ${esc(a.name||'附件')} (${Math.ceil((a.size||0)/1024)}KB)</a>`).join('');
+  const attsHtml = (m.attachments || []).map(a => `<a href="/api/webmail/blob/${encodeURIComponent(a.blobId)}?mailbox_email=${encodeURIComponent(mbEmail)}&msg_id=${encodeURIComponent(m.id||'')}&name=${encodeURIComponent(a.name||'file')}&type=${encodeURIComponent(a.type||'application/octet-stream')}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:5px;padding:5px 10px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;text-decoration:none;color:var(--text);font-size:12px;">📎 ${esc(a.name||'附件')} <span class="muted">(${Math.ceil((a.size||0)/1024)}KB)</span></a>`).join('');
 
-  const replyBtnText = canWildcardSend() ? '↩️ 用原地址回复' : '↩️ 回复';
-  const senderLabel = (m.from && m.from[0]) ? (m.from[0].name || m.from[0].email) : '?';
+  const senderObj = (m.from && m.from[0]) || {};
+  const senderName = senderObj.name || senderObj.email || '未知发件人';
+  const senderEmail = senderObj.email || '';
   const midJs = escJs(m.id), mbJs = escJs(mbEmail);
   const showRestore = S.activeFolderRole === 'junk' || S.activeFolderRole === 'trash';
-  const restoreLabel = S.activeFolderRole === 'junk' ? '📥 不是垃圾邮件' : '📥 还原到收件箱';
+  const restoreLabel = S.activeFolderRole === 'junk' ? '📥 不是垃圾' : '📥 还原';
+  const authBadges = parseAuthBadges(m['header:Authentication-Results:asText'] || '');
+  const hasExtraDetails = Boolean((m.cc && m.cc.length) || (m.bcc && m.bcc.length) || authBadges);
+
   pane.innerHTML = `
     <div class="wm-mobile-back">
-      <button class="btn-sm" onclick="closeMobileReading()">← 返回邮件列表</button>
-      ${isDraft
-        ? '<button class="btn-primary btn-sm" onclick="editCurrentDraft()">✏️ 继续编辑</button>'
-        : '<button class="btn-primary btn-sm" onclick="replyCurrentMsg()">↩️ 回复</button>'}
+      <button class="btn-sm" onclick="closeMobileReading()">← 返回列表</button>
+      <div class="row-inline" style="gap:6px;">
+        ${isDraft
+          ? '<button class="btn-primary btn-sm" onclick="editCurrentDraft()">✏️ 编辑草稿</button>'
+          : '<button class="btn-primary btn-sm" onclick="replyCurrentMsg()">↩️ 回复</button>'}
+      </div>
     </div>
-    <div class="wm-detail-head">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
-        <h3 style="margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;">${isDraft?'<span class="badge badge-warn" style="margin-right:6px;vertical-align:middle;">草稿</span>':''}${esc(m.subject||'(无主题)')}</h3>
-        <div class="row-inline" style="gap:6px;">
-          ${isDraft ? '<button class="btn-primary btn-sm" onclick="editCurrentDraft()">✏️ 继续编辑草稿</button>' : `
-            <button class="btn-primary btn-sm" onclick="replyCurrentMsg()">${replyBtnText}</button>
-            <button class="btn-sm" onclick="replyAllCurrentMsg()">↩️ 回复全部</button>
-            <button class="btn-sm" onclick="forwardCurrentMsg()">➡️ 转发</button>
-          `}
-          <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{flagged:${!starred}})">${starred?'★ 取消星标':'☆ 星标'}</button>
-          <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{seen:false})">✉️ 标未读</button>
-          ${showRestore ? `<button class="btn-success btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'inbox'})">${restoreLabel}</button>` : ''}
-          <select class="wm-move-sel" onchange="if(this.value){moveCurrentMsg(this.value);this.value='';}">${buildMoveOptionsHtml()}</select>
-          <button class="btn-sm" onclick="openRawEmlModal()" title="查看原始邮件头与下载 .eml">🧾 原文</button>
-          ${S.activeFolderRole!=='trash' ? `<button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'trash'})">🗑️ 回收站</button>` : ''}
-          <button class="btn-danger btn-sm" onclick="msgAction('${midJs}','${mbJs}',{destroy:true})">彻底删除</button>
+
+    <!-- Clean Single-Row Reader Toolbar -->
+    <div class="wm-reader-toolbar">
+      <div class="wm-reader-toolbar-left">
+        ${isDraft
+          ? '<button class="btn-primary btn-sm" onclick="editCurrentDraft()">✏️ 继续编辑草稿</button>'
+          : `<button class="btn-primary btn-sm" onclick="replyCurrentMsg()" title="${canWildcardSend()?'使用原收件地址回复':'回复发件人'}">↩️ 回复</button>
+             <button class="btn-sm" onclick="replyAllCurrentMsg()">↩️ 回复全部</button>
+             <button class="btn-sm" onclick="forwardCurrentMsg()">↪️ 转发</button>`}
+        ${showRestore ? `<button class="btn-success btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'inbox'})">${restoreLabel}</button>` : ''}
+      </div>
+      <div class="wm-reader-toolbar-right">
+        <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{flagged:${!starred}})" title="${starred?'取消星标':'加星标'}">${starred?'⭐':'☆'}</button>
+        ${S.activeFolderRole!=='trash' ? `<button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'trash'})" title="移至回收站">🗑️</button>` : ''}
+        <button id="btn-wide-read" class="btn-sm desktop-only" onclick="toggleWideReading()" title="切换全宽专注阅读">${S.wideReading ? '⇤ 还原分栏' : '⤢ 宽屏阅读'}</button>
+        <div class="wm-more-wrap" id="wm-more-wrap">
+          <button class="btn-sm" onclick="toggleReaderMoreMenu(event)">⋯ 更多</button>
+          <div class="wm-more-menu hidden" id="wm-more-menu">
+            <button class="wm-more-item" onclick="closeReaderMoreMenu();msgAction('${midJs}','${mbJs}',{seen:false})">✉️ 标记为未读</button>
+            ${htmlBody && textBody ? `<button class="wm-more-item" onclick="closeReaderMoreMenu();S.showRawText=!S.showRawText;renderMessageDetail(S.activeMsg)">📄 ${S.showRawText?'切回 HTML 视图':'切换为纯文本'}</button>` : ''}
+            <button class="wm-more-item" onclick="closeReaderMoreMenu();openRawEmlModal()">🧾 查看原文 / 下载 .eml</button>
+            <div class="wm-more-sep"></div>
+            <div style="padding:4px 8px;">
+              <div class="muted" style="font-size:11px;margin-bottom:4px;">📁 移动到文件夹</div>
+              <select class="wm-move-sel" style="width:100% !important;" onchange="if(this.value){closeReaderMoreMenu();moveCurrentMsg(this.value);this.value='';}">${buildMoveOptionsHtml()}</select>
+            </div>
+            <div class="wm-more-sep"></div>
+            <button class="wm-more-item danger" onclick="closeReaderMoreMenu();msgAction('${midJs}','${mbJs}',{destroy:true})">💥 彻底删除邮件</button>
+          </div>
         </div>
       </div>
-      <div style="display:flex;align-items:flex-start;gap:12px;">
-        <div class="wm-avatar" style="width:38px;height:38px;font-size:15px;${avatarStyle(senderLabel)}">${esc(avatarInitial(senderLabel))}</div>
-        <div class="muted" style="line-height:1.75;flex:1;min-width:0;">
-          <div><strong>发件人：</strong><span style="color:var(--text);">${esc(fmtAddrList(m.from))}</span></div>
-          <div><strong>收件人：</strong><span class="badge badge-blue">${esc(fmtAddrList(m.to)||origTo)}</span>${isAdminUser() && m._domain?` <span class="badge badge-gray">所属域：${esc(m._domain)}</span>`:''}${htmlBody && textBody ? `<button class="btn-ghost btn-sm" style="margin-left:8px;" onclick="S.showRawText=!S.showRawText;renderMessageDetail(S.activeMsg)">${S.showRawText?'切回 HTML 视图':'查看纯文本'}</button>` : ''}</div>
-          ${m.cc && m.cc.length ? `<div><strong>抄送：</strong>${esc(fmtAddrList(m.cc))}</div>` : ''}
-          ${m.bcc && m.bcc.length ? `<div><strong>密送：</strong>${esc(fmtAddrList(m.bcc))}</div>` : ''}
-          <div><strong>时间：</strong>${esc(fmtDate(m.receivedAt))}</div>
-          ${parseAuthBadges(m['header:Authentication-Results:asText'] || '')}
-        </div>
-      </div>
-      ${attsHtml ? `<div style="margin-top:10px;">${attsHtml}</div>` : ''}
     </div>
-    <div class="wm-detail-body" id="wm-body-render"></div>`;
+
+    <!-- Unified Scrollable Reading Area (Header + Body Scroll Together Smoothly) -->
+    <div class="wm-reader-scroll">
+      <div class="wm-detail-head">
+        <h3 class="wm-detail-subj">${isDraft?'<span class="badge badge-warn" style="margin-right:6px;vertical-align:middle;">草稿</span>':''}${esc(m.subject||'(无主题)')}</h3>
+        <div class="wm-sender-bar">
+          <div class="wm-sender-left">
+            <div class="wm-avatar" style="width:36px;height:36px;font-size:14px;${avatarStyle(senderName)}">${esc(avatarInitial(senderName))}</div>
+            <div style="min-width:0;">
+              <div style="display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;">
+                <span class="wm-sender-name">${esc(senderName)}</span>
+                ${senderEmail && senderEmail !== senderName ? `<span class="wm-sender-addr">&lt;${esc(senderEmail)}&gt;</span>` : ''}
+              </div>
+              <div class="wm-meta-compact" style="margin-top:3px;">
+                <span>收件：</span>
+                <span class="badge badge-blue" style="font-size:11px;padding:1px 7px;">${esc(fmtAddrList(m.to)||origTo)}</span>
+                ${isAdminUser() && m._domain ? `<span class="badge badge-gray" style="font-size:11px;padding:1px 7px;">${esc(m._domain)}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="row-inline" style="gap:6px;flex-shrink:0;">
+            <span class="muted" style="font-size:12px;">${esc(fmtDate(m.receivedAt))}</span>
+            ${hasExtraDetails ? `<button class="btn-ghost btn-sm" style="padding:3px 7px;font-size:11.5px;" onclick="document.getElementById('wm-meta-extra').classList.toggle('hidden')">ⓘ 详情</button>` : ''}
+          </div>
+        </div>
+        ${hasExtraDetails ? `<div id="wm-meta-extra" class="wm-meta-extra hidden">
+          ${m.cc && m.cc.length ? `<div><strong>抄送 Cc：</strong>${esc(fmtAddrList(m.cc))}</div>` : ''}
+          ${m.bcc && m.bcc.length ? `<div><strong>密送 Bcc：</strong>${esc(fmtAddrList(m.bcc))}</div>` : ''}
+          ${authBadges ? `<div style="margin-top:4px;">${authBadges}</div>` : ''}
+        </div>` : ''}
+        ${attsHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:11px;">${attsHtml}</div>` : ''}
+      </div>
+      <div class="wm-detail-body" id="wm-body-render"></div>
+    </div>`;
 
   const bodyBox = document.getElementById('wm-body-render');
   if (htmlBody && !S.showRawText) {
@@ -2516,13 +2728,13 @@ function renderMessageDetail(m) {
     iframe.onload = () => {
       try {
         const h = iframe.contentDocument.documentElement.scrollHeight;
-        if (h > 200) iframe.style.height = (h + 24) + 'px';
+        if (h > 200) iframe.style.height = (h + 28) + 'px';
       } catch {}
     };
     bodyBox.appendChild(iframe);
   } else {
     const pre = document.createElement('pre');
-    pre.style.cssText = 'background:#fff;color:var(--text);white-space:pre-wrap;font-family:inherit;margin:0;padding:0;font-size:13.5px;';
+    pre.style.cssText = 'background:#fff;color:var(--text);white-space:pre-wrap;font-family:inherit;margin:0;padding:0;font-size:14px;line-height:1.7;';
     pre.textContent = textBody || '(空正文)';
     bodyBox.appendChild(pre);
   }
@@ -3275,28 +3487,51 @@ async function quickSetMailboxRole(emailAddr, newRole, prevRole) {
 function openCreateMailboxModal() {
   document.getElementById('cmb-dom-label').textContent = S.selectedDomain;
   document.getElementById('cmb-local').value = '';
+  document.getElementById('cmb-sub').value = '';
   document.getElementById('cmb-pass').value = '';
   document.getElementById('cmb-name').value = '';
   document.getElementById('cmb-fwd').value = '';
   populateRoleSelect('cmb-role', 'user');
+  updateCmbPreview();
   document.getElementById('create-mb-modal').classList.remove('hidden');
+}
+
+function updateCmbPreview() {
+  const lp = (document.getElementById('cmb-local')?.value || '').trim().toLowerCase();
+  const sub = (document.getElementById('cmb-sub')?.value || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  const dom = S.selectedDomain || '';
+  const dotEl = document.getElementById('cmb-dot-sep');
+  if (dotEl) dotEl.classList.toggle('hidden', !sub);
+  const fullDom = sub ? `${sub}.${dom}` : dom;
+  const prev = document.getElementById('cmb-preview');
+  if (prev) prev.textContent = lp ? `${lp}@${fullDom}` : `请填写前缀（@${fullDom}）`;
+}
+
+function genCmbRandomSub() {
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let s = '';
+  for (let i = 0; i < 5; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  const el = document.getElementById('cmb-sub');
+  if (el) el.value = s;
+  updateCmbPreview();
 }
 
 async function doCreateDomainMailbox() {
   const fwd = document.getElementById('cmb-fwd').value.trim();
   try {
-    await api('/api/mailboxes', {
+    const r = await api('/api/mailboxes', {
       method: 'POST',
       body: JSON.stringify({
         localpart: document.getElementById('cmb-local').value.trim(),
         domain: S.selectedDomain,
+        subdomain: (document.getElementById('cmb-sub')?.value || '').trim(),
         password: document.getElementById('cmb-pass').value,
         display_name: document.getElementById('cmb-name').value.trim(),
         role: document.getElementById('cmb-role').value,
         forward_enabled: Boolean(fwd), forward_to: fwd,
       }),
     });
-    toast('邮箱创建成功');
+    toast(`邮箱 ${r.email || ''} 创建成功`);
     closeModal('create-mb-modal');
     await refreshCoreData();
     renderDomainAccounts();
@@ -3456,11 +3691,12 @@ async function loadSecurityTab() {
       ? `<table><thead><tr><th>域名 (SAN)</th><th>签发方</th><th>到期时间</th></tr></thead><tbody>${S.certs.map(c => `<tr><td><code>${esc((c.sans||[]).join(', '))}</code></td><td>${esc(c.issuer||'-')}</td><td>${esc((c.not_after||'').slice(0,10))}</td></tr>`).join('')}</tbody></table>`
       : '<div class="muted">尚未签发 TLS 证书，请进入具体域名的「TLS 证书」标签一键申请。</div>';
     const host = S.domains.length ? S.domains[0].mail_hostname : (S.status.mail_hostname || 'mail.example.com');
-    const sampleUser = S.mailboxes.length ? S.mailboxes[0].email : 'admin@example.com';
+    const domHint = S.domains.length ? S.domains[0].domain : 'example.com';
     document.getElementById('client-guide-box').innerHTML = `<table>
       <tr><td>IMAP 收信</td><td><code>${esc(host)}</code> · <code>993</code> (SSL) / <code>143</code> (STARTTLS) <button class="btn-sm" onclick="copyText('${esc(host)}')">复制</button></td></tr>
       <tr><td>SMTP 发信</td><td><code>${esc(host)}</code> · <code>465</code> (SSL) / <code>587</code> (STARTTLS)</td></tr>
-      <tr><td>用户名</td><td><code>${esc(sampleUser)}</code> <button class="btn-sm" onclick="copyText('${esc(sampleUser)}')">复制</button></td></tr></table>`;
+      <tr><td>登录用户名</td><td>填写任意已创建的完整邮箱地址（例如 <code>user@${esc(domHint)}</code> 或子域邮箱）</td></tr>
+      <tr><td>登录密码</td><td>对应邮箱账号的登录密码（非面板超级管理员密码）</td></tr></table>`;
     const toks = tRes.tokens || [];
     document.getElementById('tok-tbody').innerHTML = toks.length
       ? toks.map(t => `<tr><td>${esc(t.name)}</td><td><code>${esc(t.prefix)}</code></td><td style="text-align:right;"><button class="btn-danger btn-sm" onclick="delToken('${esc(t.id)}')">吊销</button></td></tr>`).join('')
@@ -3510,7 +3746,18 @@ python wildmail_cli.py send --domain "${dom}" --random-prefix --random-subdomain
   } catch (e) { toast(e.message, 'err'); }
 }
 
+function switchSecSubtab(sub) {
+  S.secSubtab = sub;
+  document.querySelectorAll('#tab-security [data-secsub]').forEach(el => el.classList.toggle('active', el.dataset.secsub === sub));
+  ['account', 'firewall', 'tls', 'ai'].forEach(k => {
+    const el = document.getElementById('secsub-' + k);
+    if (el) el.classList.toggle('hidden', k !== sub);
+  });
+  if (sub === 'firewall') loadIpGuard();
+}
+
 function switchAiSubtab(sub) {
+  switchSecSubtab('ai');
   document.querySelectorAll('#tab-security [data-aisub]').forEach(el => el.classList.toggle('active', el.dataset.aisub === sub));
   ['mcp','http','skill'].forEach(k => document.getElementById('aisub-' + k).classList.toggle('hidden', k !== sub));
 }
@@ -3885,12 +4132,23 @@ async function doCheckInvite() {
     const sel = document.getElementById('reg-domain');
     sel.innerHTML = (r.domains || []).map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
 
+    const allowSub = r.allow_subdomain !== false;
+    const subInput = document.getElementById('reg-subdomain');
+    const randSubBtn = document.getElementById('btn-reg-rand-sub');
+    if (subInput) {
+      subInput.value = '';
+      subInput.classList.toggle('hidden', !allowSub);
+    }
+    if (randSubBtn) randSubBtn.classList.toggle('hidden', !allowSub);
+    updateRegEmailPreview();
+
     const banner = document.getElementById('reg-level-banner');
     const isL2 = Number(r.level) === 2;
     banner.className = `reg-banner ${isL2 ? 'lvl-2' : 'lvl-1'}`;
+    const subTip = allowSub ? ' · 支持自由填写任意子域名' : ' · 仅限主域注册';
     banner.innerHTML = isL2
-      ? `<strong>⚡ 二级邀请码</strong> · 填写您的联系邮箱并接收 6 位验证码，验证通过后自动开通邮箱并直接登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`
-      : `<strong>📋 一级邀请码</strong> · 提交注册申请后，等待管理员在后台同意即可使用您设置的邮箱和密码登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`;
+      ? `<strong>⚡ 二级邀请码</strong>${subTip} · 填写联系邮箱收 6 位验证码，验证通过自动开通并登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`
+      : `<strong>📋 一级邀请码</strong>${subTip} · 提交申请后等待管理员后台同意即可登录。${r.remaining > 0 ? `（剩余名额 ${r.remaining}）` : ''}`;
 
     document.getElementById('reg-contact-label').textContent = isL2 ? '联系邮箱（必填，用于接收 6 位验证码）' : '联系邮箱（可选，审核通过后接收通知邮件）';
     document.getElementById('btn-send-reg-code').classList.toggle('hidden', !isL2);
@@ -3906,10 +4164,32 @@ async function doCheckInvite() {
   finally { btn.disabled = false; btn.textContent = '验证邀请码 →'; }
 }
 
+function updateRegEmailPreview() {
+  const lp = (document.getElementById('reg-local')?.value || '').trim().toLowerCase();
+  const allowSub = S.regInvite ? S.regInvite.allow_subdomain !== false : true;
+  const sub = allowSub ? (document.getElementById('reg-subdomain')?.value || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '') : '';
+  const dom = document.getElementById('reg-domain')?.value || '';
+  const dotEl = document.getElementById('reg-dot-sep');
+  if (dotEl) dotEl.classList.toggle('hidden', !sub);
+  const fullDom = sub ? `${sub}.${dom}` : dom;
+  const prev = document.getElementById('reg-email-preview');
+  if (prev) prev.textContent = lp ? `${lp}@${fullDom}` : (fullDom ? `请填写前缀（@${fullDom}）` : '请填写前缀');
+}
+
+function genRegRandomSub() {
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let s = '';
+  for (let i = 0; i < 5; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  const el = document.getElementById('reg-subdomain');
+  if (el) el.value = s;
+  updateRegEmailPreview();
+}
+
 async function doSendRegCode() {
   if (!S.regInvite) return;
   const localpart = document.getElementById('reg-local').value.trim();
   const domain = document.getElementById('reg-domain').value;
+  const subdomain = (document.getElementById('reg-subdomain')?.value || '').trim();
   const contact_email = document.getElementById('reg-contact').value.trim();
   if (!localpart) return toast('请先填写期望邮箱前缀', 'err');
   if (!contact_email) return toast('请先填写接收验证码的联系邮箱', 'err');
@@ -3919,7 +4199,7 @@ async function doSendRegCode() {
   try {
     await api('/api/public/register/send-code', {
       method: 'POST',
-      body: JSON.stringify({ code: S.regInvite.code, localpart, domain, contact_email }),
+      body: JSON.stringify({ code: S.regInvite.code, localpart, domain, subdomain, contact_email }),
     });
     toast(`验证码已发送至 ${contact_email}，10 分钟内有效`);
     let sec = 60;
@@ -3950,6 +4230,7 @@ async function doSubmitRegister() {
     code: S.regInvite.code,
     localpart: document.getElementById('reg-local').value.trim(),
     domain: document.getElementById('reg-domain').value,
+    subdomain: (document.getElementById('reg-subdomain')?.value || '').trim(),
     password: document.getElementById('reg-pass').value,
     display_name: document.getElementById('reg-name').value.trim(),
     contact_email: document.getElementById('reg-contact').value.trim(),
@@ -4066,6 +4347,7 @@ function renderInvitesList() {
           <span class="inv-code-txt">${esc(inv.code)}</span>
           ${isL2 ? '<span class="badge badge-ok">2️⃣ 二级 · 验证码自动过</span>' : '<span class="badge badge-blue">1️⃣ 一级 · 需管理员审核</span>'}
           <span class="badge badge-gray">${inv.domain ? '@' + esc(inv.domain) : '全部域名'}</span>
+          ${inv.allow_subdomain !== 0 ? '<span class="badge badge-purple">🌐 支持任意子域</span>' : '<span class="badge badge-gray">仅限主域</span>'}
           <span class="badge badge-gray">已用 ${esc(maxTxt)}</span>
           ${inv.pending_count > 0 ? `<span class="badge badge-warn">待审核 ${inv.pending_count}</span>` : ''}
           ${isArch ? '<span class="badge badge-gray">📦 已归档</span>' : '<span class="badge badge-ok">启用中</span>'}
@@ -4090,6 +4372,8 @@ function openCreateInviteModal() {
   const sel = document.getElementById('ci-domain');
   sel.innerHTML = '<option value="">全部已托管域名</option>' +
     S.domains.map(d => `<option value="${esc(d.domain)}">${esc(d.domain)}</option>`).join('');
+  const allowSubEl = document.getElementById('ci-allow-sub');
+  if (allowSubEl) allowSubEl.checked = true;
   document.getElementById('ci-max').value = '5';
   document.getElementById('ci-custom').value = '';
   document.getElementById('ci-note').value = '';
@@ -4104,6 +4388,7 @@ async function doCreateInvite() {
       body: JSON.stringify({
         level: Number(document.getElementById('ci-level').value),
         domain: document.getElementById('ci-domain').value,
+        allow_subdomain: Boolean(document.getElementById('ci-allow-sub')?.checked ?? true),
         max_uses: Number(document.getElementById('ci-max').value || 0),
         custom_code: document.getElementById('ci-custom').value.trim(),
         note: document.getElementById('ci-note').value.trim(),

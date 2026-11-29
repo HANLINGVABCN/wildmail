@@ -190,6 +190,7 @@ class StalwartClient:
         self,
         domain: str,
         catchall_address: Optional[str] = None,
+        is_subdomain: bool = False,
     ) -> dict[str, Any]:
         acct = await self.get_mgmt_account_id()
         existing = await self.list_domains()
@@ -208,7 +209,7 @@ class StalwartClient:
         create_obj: dict[str, Any] = {
             "name": domain.lower(),
             "enable": True,
-            "dkimManagement": {"@type": "Automatic"},
+            "dkimManagement": {"@type": "Manual"} if is_subdomain else {"@type": "Automatic"},
             "dnsManagement": {"@type": "Manual"},
         }
         if catchall_address:
@@ -437,11 +438,12 @@ class StalwartClient:
         acct = await self.get_mgmt_account_id()
         accounts = await self.list_accounts()
         email_lower = email_addr.strip().lower()
+        localpart = email_lower.split("@", 1)[0]
         for a in accounts:
             if (a.get("emailAddress") or "").lower() == email_lower:
                 patch: dict[str, Any] = {}
                 if display_name:
-                    patch["name"] = display_name
+                    patch["description"] = display_name
                 if password:
                     patch["credentials"] = {"0": {"@type": "Password", "secret": password}}
                 if patch:
@@ -454,8 +456,8 @@ class StalwartClient:
 
         create_obj: dict[str, Any] = {
             "@type": "User",
-            "name": display_name or email_lower.split("@")[0],
-            "emailAddress": email_lower,
+            "name": localpart,
+            "description": display_name or localpart,
             "domainId": domain_id,
             "credentials": {"0": {"@type": "Password", "secret": password}},
             "roles": {"@type": "Admin"} if is_admin else {"@type": "User"},
@@ -469,6 +471,15 @@ class StalwartClient:
         uid = body["created"]["u0"]["id"]
         refreshed = await self.jmap_call([["x:Account/get", {"accountId": acct, "ids": [uid]}, "a2"]])
         return refreshed["methodResponses"][0][1]["list"][0]
+
+    async def delete_domain_by_name(self, domain_name: str) -> None:
+        target = (domain_name or "").strip().lower()
+        if not target:
+            return
+        for item in await self.list_domains():
+            if (item.get("name") or "").lower() == target:
+                await self.delete_domain(item["id"])
+                return
 
     async def delete_account(self, account_id: str) -> None:
         if not account_id:
@@ -495,8 +506,36 @@ class StalwartClient:
         def _q(val: str) -> str:
             return val.strip().lower().replace("'", "").replace("\\", "")
 
-        # 1. RCPT rewrite: route *@*.<domain> -> catchall_target
+        # 1. RCPT rewrite:
+        #    - For independent subdomain mailboxes under a wildcard-enabled domain:
+        #      dual-deliver to BOTH the subdomain mailbox AND the base domain catch-all (['sub@...', 'catchall@...'])
+        #      so the base catch-all keeps receiving a copy while the subdomain user gets their own independent copy.
+        #    - For all other *@*.<domain>: route to catchall_target.
+        dom_map = {_q(d["domain"]): d for d in domains if d.get("domain")}
         rcpt_matches = []
+        if mailboxes:
+            seen_sub: set[str] = set()
+            for m in mailboxes:
+                email_q = _q(m.get("email") or "")
+                base_dom = _q(m.get("domain") or "")
+                if not email_q or "@" not in email_q or email_q in seen_sub:
+                    continue
+                email_dom = email_q.split("@", 1)[1]
+                if email_dom == base_dom:
+                    continue
+                seen_sub.add(email_q)
+                d_row = dom_map.get(base_dom)
+                ca_target = _q((d_row or {}).get("catchall_target") or "")
+                if d_row and d_row.get("wildcard_subdomain_enabled") and ca_target and ca_target != email_q:
+                    rcpt_matches.append(
+                        {
+                            "if": f"rcpt == '{email_q}'",
+                            "then": f"['{email_q}', '{ca_target}']",
+                        }
+                    )
+                else:
+                    rcpt_matches.append({"if": f"rcpt == '{email_q}'", "then": "false"})
+
         for d in domains:
             dom = _q(d["domain"])
             target = _q(d.get("catchall_target") or "")
