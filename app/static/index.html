@@ -1471,7 +1471,7 @@
 
 <!-- MODAL: CREATE INVITE CODE -->
 <div id="create-invite-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('create-invite-modal')">
-  <div class="modal modal-sm">
+  <div class="modal modal-sm" style="max-width:540px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
       <h3 style="margin:0;">🎟️ 生成邀请码</h3>
       <button class="btn-sm" onclick="closeModal('create-invite-modal')">✕</button>
@@ -1483,17 +1483,21 @@
         <option value="2">2️⃣ 二级邀请码（自动发邮箱验证码 → 验证即开通）</option>
       </select>
     </label>
-    <label class="field">
-      <span>允许注册的域名</span>
-      <select id="ci-domain" onchange="updateCreateInviteSubUI()"></select>
-    </label>
-    <label class="field">
-      <span>绑定固定子域名（可选，留空不锁定）</span>
-      <input id="ci-subdomain" placeholder="例如 vip 或 team.a（填了之后此码只能注册该子域邮箱）" oninput="updateCreateInviteSubUI()" />
-      <div id="ci-sub-preview" class="muted" style="margin-top:5px;font-size:12px;"></div>
-    </label>
+    <div style="margin-bottom:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;">
+        <span style="font-size:12.5px;font-weight:600;color:#334155;">绑定域名与子域名（子域可留空或随便填单级/多级）</span>
+        <button type="button" class="btn-sm" onclick="genCiRandomSub()">🎲 随机子域</button>
+      </div>
+      <div class="from-builder">
+        <span class="fb-at" style="border-left:none;">*@</span>
+        <input id="ci-subdomain" class="fb-sub" style="flex:1.1;max-width:none;" placeholder="子域名(可留空，如 vip 或 a.b)" oninput="updateCreateInviteSubUI()" />
+        <span id="ci-dot-sep" class="fb-dot hidden">.</span>
+        <select id="ci-domain" class="fb-dom" onchange="updateCreateInviteSubUI()"></select>
+      </div>
+      <div id="ci-sub-preview" class="muted" style="margin-top:6px;font-size:12px;"></div>
+    </div>
     <div id="ci-allow-sub-row" class="toggle-row" style="margin-bottom:13px;">
-      <span>是否允许用户注册时自行创建子域名（默认关闭）</span>
+      <span>允许用户注册下一级或更深任意子域名（默认不允许）</span>
       <label class="switch"><input type="checkbox" id="ci-allow-sub" onchange="updateCreateInviteSubUI()" /><span class="slider"></span></label>
     </div>
     <div class="grid-2">
@@ -4383,21 +4387,32 @@ function renderInvitesList() {
   }).join('');
 }
 
+function genCiRandomSub() {
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let s = '';
+  for (let i = 0; i < 5; i++) s += chars[Math.floor(Math.random() * chars.length)];
+  const el = document.getElementById('ci-subdomain');
+  if (el) el.value = s;
+  updateCreateInviteSubUI();
+}
+
 function updateCreateInviteSubUI() {
   const sub = (document.getElementById('ci-subdomain')?.value || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
   const dom = document.getElementById('ci-domain')?.value || '';
   const allowUser = Boolean(document.getElementById('ci-allow-sub')?.checked);
+  const dotEl = document.getElementById('ci-dot-sep');
+  if (dotEl) dotEl.classList.toggle('hidden', !sub);
   const domTxt = dom ? esc(dom) : '&lt;所选域名&gt;';
   const prev = document.getElementById('ci-sub-preview');
   if (prev) {
     if (sub && allowUser) {
-      prev.innerHTML = `🔒 绑定后缀 <code>.${esc(sub)}.${domTxt}</code>，且允许用户继续自建下级子域`;
+      prev.innerHTML = `绑定：<code>*@${esc(sub)}.${domTxt}</code>，且<strong>允许</strong>用户继续注册下级子域（如 <code>*@任意.${esc(sub)}.${domTxt}</code>）`;
     } else if (sub) {
-      prev.innerHTML = `🔒 绑定效果：持此邀请码仅可注册 <code>*@${esc(sub)}.${domTxt}</code>（禁止用户改子域）`;
+      prev.innerHTML = `🔒 绑定：<code>*@${esc(sub)}.${domTxt}</code>（<strong>不允许</strong>用户再自建下级子域）`;
     } else if (allowUser) {
-      prev.innerHTML = `🌐 允许用户注册 <code>*@${domTxt}</code> 或自填任意子域 <code>*@任意子域.${domTxt}</code>`;
+      prev.innerHTML = `绑定：<code>*@${domTxt}</code>，且<strong>允许</strong>用户自行填写任意子域名`;
     } else {
-      prev.innerHTML = `仅限主域：持此邀请码仅可注册 <code>*@${domTxt}</code>（不允许用户自建子域）`;
+      prev.innerHTML = `🔒 绑定：<code>*@${domTxt}</code>（<strong>不允许</strong>用户自建子域）`;
     }
   }
 }
