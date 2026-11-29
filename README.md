@@ -1,40 +1,12 @@
 # WildMail — 全中文开箱即用泛子域自建邮局
 
-基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），一键部署，打开网页直接登录。
+基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），开箱即用。
 
 ---
 
-## 部署方式
+## 部署方式（Docker Compose 编排）
 
-### 方式一：一键脚本部署（执行后依次填账号、密码、端口，装完直接登录）
-
-在全新 Linux VPS（Debian / Ubuntu，root 权限）里粘贴运行：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/wildmail/main/install.sh | bash
-```
-
-运行后会依次问你 3 个问题（直接回车用默认值）：
-1. **网页登录账号**（默认 `admin`）
-2. **网页登录密码**（至少 6 位，直接回车自动随机生成）
-3. **网页端访问端口**（默认 `80`，可填 `8080` / `9000` 等任意端口）
-
-填完自动装 Docker、拉代码、配端口、建管理员并启动，最后终端直接打出网址和账号密码，**打开浏览器直接登录**即可。
-
-> 如果代码目录已经在服务器上了，直接运行：
-> ```bash
-> bash install.sh
-> ```
->
-> 如果以后要重置管理员密码或强制关闭 2FA：
-> ```bash
-> bash install.sh --reset-pass
-> bash install.sh --disable-2fa
-> ```
-
-### 方式二：直接用 `docker-compose.yml` 文件编排（无需 `.env`，适合 1Panel / 宝塔 / 反代部署）
-
-把项目放到服务器目录（例如 `/opt/wildmail`）后，直接用下面这份精简编排文件启动就行（在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你自己的账号和密码；其他内部密钥与参数均有默认值）：
+将项目放到服务器目录（例如 `/opt/wildmail`）后，打开根目录的 `docker-compose.yml`，在 `WILDMAIL_ADMIN_USER=` 和 `WILDMAIL_ADMIN_PASS=` 后面填上你的网页登录账号和密码即可（其他内部密钥与参数均有默认值，无需填写）：
 
 ```yaml
 services:
@@ -83,7 +55,7 @@ networks:
     driver: bridge
 ```
 
-保存后在项目目录运行（或在 1Panel / 宝塔编排里直接启动）：
+保存后在项目目录启动（或在 1Panel / 宝塔编排里直接启动）：
 
 ```bash
 docker compose up -d --build
@@ -91,18 +63,7 @@ docker compose up -d --build
 
 将你的网页域名反代到 `http://127.0.0.1:8080` 后，打开即可用上面填写的账号密码直接登录（如果两项都留空，首次打开会自动进入网页初始化向导）。
 
-> 需要自定义内部密钥、多 IP 绑定、重置密码或查看全部可选变量，请查看 👉 **[完整环境变量与高级配置说明](docs/ENV_REFERENCE.md)**。
-
-### 一键脚本常用参数
-
-| 参数 | 说明 | 默认值 |
-| --- | --- | --- |
-| `--user` / `-u` | 网页登录管理员账号（至少 2 位） | `admin` |
-| `--pass` / `-p` | 网页登录管理员密码（至少 6 位，不填会自动随机生成并打印） | 自动生成 |
-| `--port` / `-P` | 网页管理面板端口（如 `80`、`8080`、`9000`） | `80` |
-| `--reset-pass` | 已有服务器上强制用新账号密码重置管理员 | 关闭 |
-| `--disable-2fa` | 忘记验证器时紧急关闭管理员 2FA | 关闭 |
-| `--dir` / `-d` | 指定安装目录 | `/opt/wildmail` |
+> 需要自定义内部密钥、多 IP 绑定、重置密码或关闭 2FA，请查看 👉 **[完整环境变量与高级配置说明](docs/ENV_REFERENCE.md)**。
 
 ### 日常维护命令
 
@@ -123,7 +84,7 @@ docker compose logs -f --tail 100 wildmail
 
 ## 核心特性
 
-1. **一键部署直登 + 可选 2FA**：支持启动参数直接预设管理员账号、密码与网页端口，开箱直接登录；面板内可随时绑定/关闭 TOTP 2FA。
+1. **预设账号直登 + 可选 2FA**：可在编排文件里直接预设管理员账号与密码，开箱直接登录；面板内可随时绑定/关闭 TOTP 2FA。
 2. **服务器发信环境自动体检**：一键检测公网 IPv4、出站 25 端口、PTR 反向解析与常见黑名单。
 3. **极简域名列表 + 直观 DNS 卡片 + Cloudflare 一键同步**：
    - 域名列表一域一行，点选进入单域名管理页（收发规则与转发 / 直观 DNS 卡片与并发验证 / TLS 证书 / 邮箱账号）；
@@ -151,7 +112,7 @@ docker compose logs -f --tail 100 wildmail
 {
   "mcpServers": {
     "wildmail": {
-      "url": "http://<你的服务器IP>:<端口>/mcp",
+      "url": "https://<你的网页域名>/mcp",
       "headers": {
         "Authorization": "Bearer <你的API_TOKEN>"
       }
@@ -163,14 +124,15 @@ docker compose logs -f --tail 100 wildmail
 或使用通用 Skill（`integrations/wildmail-skill/`）：
 
 ```bash
-export WILDMAIL_URL="http://<你的服务器IP>:<端口>"
+export WILDMAIL_URL="https://<你的网页域名>"
 export WILDMAIL_TOKEN="<你的API_TOKEN>"
 python integrations/wildmail-skill/scripts/wildmail_cli.py code --wait 30
 ```
 
 ## 部署注意事项
 
-- **25 端口**：确保 VPS 放行入站与出站 `25` 端口（外网收发信必需），同时放行 `465 / 587 / 993` 及你设定的网页端口。
+- **25 端口**：确保 VPS 放行入站与出站 `25` 端口（外网收发信必需），同时放行 `465 / 587 / 993` 端口。
 - **Cloudflare 灰云**：只有 **MX 记录指向的那一条邮局主机 A 记录** 必须保持灰云直连（仅 DNS）；其他专门用来进网页后台的域名可自由开小黄云。
+- **反代与证书**：如果使用 `127.0.0.1:8080:3000` 配合 Nginx / Caddy / 1Panel 反代，需在面板一键签发邮局 Let's Encrypt 证书时，将邮局主机域名的 80 端口 `/.well-known/acme-challenge/` 路径反代到 `http://127.0.0.1:8080`。
 - **PTR 反向解析**：在 VPS 后台将 IPv4 的 rDNS 设为邮局主机名（如 `mail.yourdomain.com`）以提升外网投递送达率。
 - **内存与 Swap**：1GB 及以下内存服务器建议配置 1–2GB Swap。
