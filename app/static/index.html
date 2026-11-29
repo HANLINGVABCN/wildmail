@@ -1764,10 +1764,28 @@ async function api(url, opts={}) {
   return data;
 }
 function copyText(txt) {
-  navigator.clipboard.writeText(txt).then(() => toast('已复制到剪贴板')).catch(() => {
-    const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); ta.remove(); toast('已复制到剪贴板');
-  });
+  const str = String(txt ?? '');
+  const fallback = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, str.length);
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) { toast('已复制到剪贴板'); return; }
+    } catch {}
+    prompt('当前浏览器限制自动复制，请按 Ctrl+C 复制：', str);
+  };
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext) {
+    navigator.clipboard.writeText(str).then(() => toast('已复制到剪贴板')).catch(fallback);
+  } else {
+    fallback();
+  }
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function escJs(s) {
