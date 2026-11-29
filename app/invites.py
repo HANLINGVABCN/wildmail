@@ -103,12 +103,17 @@ def _validate_desired_mailbox(
     dom_row = _get_domain(dom)
     if not dom_row:
         raise HTTPException(status_code=404, detail="目标域名不存在")
-    try:
-        sub = normalize_subdomain(subdomain)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    if sub and not bool(invite.get("allow_subdomain", 1)):
-        raise HTTPException(status_code=400, detail="该邀请码不允许自定义子域名，请留空使用主域注册")
+    fixed_sub = (invite.get("subdomain") or "").strip().lower()
+    if fixed_sub:
+        # Invite code is bound to a specific custom subdomain: always enforce it
+        sub = fixed_sub
+    else:
+        try:
+            sub = normalize_subdomain(subdomain)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if sub and not bool(invite.get("allow_subdomain", 1)):
+            raise HTTPException(status_code=400, detail="该邀请码不允许自定义子域名，请留空使用主域注册")
     mail_dom = f"{sub}.{dom_row['domain']}" if sub else dom_row["domain"]
     desired = f"{lp}@{mail_dom}"
     if _get_mailbox(desired):
@@ -258,6 +263,7 @@ class SubmitRegisterReq(BaseModel):
 class CreateInviteReq(BaseModel):
     level: int = 1
     domain: str = ""
+    subdomain: str = ""
     allow_subdomain: bool = True
     max_uses: int = 0
     note: str = ""
@@ -291,7 +297,8 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
             "code": inv["code"],
             "level": int(inv["level"]),
             "domains": allowed,
-            "allow_subdomain": bool(inv.get("allow_subdomain", 1)),
+            "subdomain": (inv.get("subdomain") or "").strip().lower(),
+            "allow_subdomain": bool(inv.get("allow_subdomain", 1)) and not bool((inv.get("subdomain") or "").strip()),
             "remaining": remaining,
             "note": inv.get("note") or "",
         }
@@ -572,6 +579,10 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         dom = (req.domain or "").strip().lower()
         if dom and not _get_domain(dom):
             raise HTTPException(status_code=404, detail=f"指定域名 {dom} 不存在")
+        try:
+            bound_sub = normalize_subdomain(req.subdomain)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         max_uses = max(0, int(req.max_uses or 0))
         note = (req.note or "").strip()[:200]
 
@@ -592,10 +603,10 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         conn = db.get_conn()
         conn.execute(
             """
-            INSERT INTO invite_codes (id, code, level, domain, allow_subdomain, max_uses, used_count, note, archived, archived_at, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?)
+            INSERT INTO invite_codes (id, code, level, domain, subdomain, allow_subdomain, max_uses, used_count, note, archived, archived_at, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, ?)
             """,
-            (inv_id, code, level, dom, 1 if req.allow_subdomain else 0, max_uses, note, sess.get("username") or "admin", now),
+            (inv_id, code, level, dom, bound_sub, 0 if bound_sub else (1 if req.allow_subdomain else 0), max_uses, note, sess.get("username") or "admin", now),
         )
         conn.commit()
         conn.close()
