@@ -16,6 +16,24 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "wildmail.db"
 KEY_PATH = DATA_DIR / ".master.key"
 
+# 4-tier strictly decreasing role hierarchy:
+#   super_admin (4) > admin (3) > privileged (2) > user (1)
+VALID_ROLES = ("user", "privileged", "admin", "super_admin")
+ROLE_RANK = {"user": 1, "privileged": 2, "admin": 3, "super_admin": 4}
+
+
+def normalize_role(role: Optional[str], is_admin: Any = 0) -> str:
+    r = (role or "").strip().lower()
+    if r == "mailbox":
+        return "user"
+    if r in ROLE_RANK:
+        return r
+    return "super_admin" if is_admin else "user"
+
+
+def role_rank(role: Optional[str]) -> int:
+    return ROLE_RANK.get(normalize_role(role), 1)
+
 
 def _get_fernet() -> Fernet:
     env_key = os.environ.get("WILDMAIL_SECRET_KEY", "").strip()
@@ -88,7 +106,7 @@ def init_db() -> None:
             token TEXT PRIMARY KEY,
             username TEXT NOT NULL,
             pending_2fa INTEGER NOT NULL DEFAULT 0,
-            role TEXT NOT NULL DEFAULT 'admin',
+            role TEXT NOT NULL DEFAULT 'super_admin',
             mailbox_email TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL
@@ -119,6 +137,7 @@ def init_db() -> None:
             display_name TEXT DEFAULT '',
             password_enc TEXT NOT NULL,
             is_admin INTEGER NOT NULL DEFAULT 0,
+            role TEXT NOT NULL DEFAULT 'user',
             forward_enabled INTEGER NOT NULL DEFAULT 0,
             forward_to TEXT DEFAULT '',
             forward_keep_copy INTEGER NOT NULL DEFAULT 1,
@@ -187,9 +206,26 @@ def init_db() -> None:
     # Safe schema migration for existing DBs
     sess_cols = {r["name"] for r in cur.execute("PRAGMA table_info(sessions)").fetchall()}
     if "role" not in sess_cols:
-        cur.execute("ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'")
+        cur.execute("ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'super_admin'")
     if "mailbox_email" not in sess_cols:
         cur.execute("ALTER TABLE sessions ADD COLUMN mailbox_email TEXT NOT NULL DEFAULT ''")
+
+    mb_cols = {r["name"] for r in cur.execute("PRAGMA table_info(mailboxes)").fetchall()}
+    if "role" not in mb_cols:
+        cur.execute("ALTER TABLE mailboxes ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+        cur.execute("UPDATE mailboxes SET role = 'super_admin' WHERE is_admin = 1")
+        cur.execute("UPDATE mailboxes SET role = 'user' WHERE is_admin = 0 OR is_admin IS NULL")
+
+    # Normalize legacy session roles safely
+    cur.execute("UPDATE sessions SET role = 'super_admin' WHERE role = 'admin' AND (mailbox_email IS NULL OR mailbox_email = '')")
+    cur.execute("UPDATE sessions SET role = 'user' WHERE role = 'mailbox'")
+    cur.execute(
+        """
+        UPDATE sessions SET role = 'super_admin'
+        WHERE role = 'admin' AND mailbox_email != ''
+          AND LOWER(mailbox_email) IN (SELECT LOWER(email) FROM mailboxes WHERE role = 'super_admin')
+        """
+    )
     conn.commit()
     conn.close()
 
@@ -234,7 +270,7 @@ def create_session(
     username: str,
     pending_2fa: bool = False,
     ttl_seconds: int = 86400 * 7,
-    role: str = "admin",
+    role: str = "super_admin",
     mailbox_email: str = "",
 ) -> str:
     token = secrets.token_urlsafe(32)

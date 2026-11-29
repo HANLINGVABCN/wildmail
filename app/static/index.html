@@ -178,9 +178,15 @@
   .sb-name { color: #f8fafc; font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sb-role {
     display: inline-block; margin-top: 2px; font-size: 10.5px; font-weight: 600; padding: 1px 7px;
-    border-radius: 999px; background: rgba(99, 102, 241, 0.25); color: #c7d2fe;
+    border-radius: 999px; background: rgba(168, 85, 247, 0.28); color: #e9d5ff;
   }
-  .sb-role.role-mb { background: rgba(16, 185, 129, 0.22); color: #a7f3d0; }
+  .sb-role.role-admin { background: rgba(59, 130, 246, 0.26); color: #bfdbfe; }
+  .sb-role.role-priv { background: rgba(16, 185, 129, 0.24); color: #a7f3d0; }
+  .sb-role.role-user { background: rgba(148, 163, 184, 0.22); color: #cbd5e1; }
+  .role-select-inline {
+    width: auto; padding: 4px 8px; font-size: 12px; border-radius: 7px;
+    border: 1px solid var(--border); background: #fff; color: var(--text); cursor: pointer;
+  }
 
   /* Mobile Drawer Helpers (Hidden on Desktop) */
   .sidebar-mask, .menu-toggle-btn, .mobile-fab, .mobile-only { display: none; }
@@ -750,13 +756,13 @@
     <a class="nav-item active" data-tab="webmail" href="#/webmail">
       <span>📬 网页邮箱</span><span id="nav-unread" class="nav-badge hidden">0</span>
     </a>
-    <a class="nav-item admin-only" data-tab="domains" href="#/domains"><span>🌐 域名管理</span></a>
+    <a class="nav-item admin-only" data-tab="domains" href="#/domains"><span id="nav-domains-label">🌐 域名管理</span></a>
     <a class="nav-item admin-only" data-tab="invites" href="#/invites">
       <span>🎟️ 邀请码与注册</span><span id="nav-pending-apps" class="nav-badge hidden">0</span>
     </a>
-    <a class="nav-item admin-only" data-tab="cloudflare" href="#/cloudflare"><span>☁️ Cloudflare 与体检</span></a>
-    <a class="nav-item admin-only" data-tab="security" href="#/security"><span>⚙️ 设置与安全</span></a>
-    <a class="nav-item mailbox-only hidden" data-tab="account" href="#/account"><span>🔐 我的账号与客户端</span></a>
+    <a class="nav-item super-admin-only" data-tab="cloudflare" href="#/cloudflare"><span>☁️ Cloudflare 与体检</span></a>
+    <a class="nav-item super-admin-only" data-tab="security" href="#/security"><span>⚙️ 设置与安全</span></a>
+    <a class="nav-item mailbox-self-only hidden" data-tab="account" href="#/account"><span>🔐 我的账号与客户端</span></a>
     <div class="sidebar-foot">
       <div class="sb-profile">
         <div class="sb-avatar" id="sb-avatar">A</div>
@@ -802,10 +808,10 @@
 
       <div id="wm-empty-guide" class="card hidden">
         <h3>尚未添加任何邮局域名</h3>
-        <p class="muted">请先在「域名管理」中添加你的域名，或在「Cloudflare 与体检」中绑定 Cloudflare 后一键同步 DNS。</p>
+        <p class="muted">请先由系统管理员在「域名管理」中添加域名，或在「Cloudflare 与体检」中绑定 Cloudflare 后一键同步 DNS。</p>
         <div class="row-inline">
-          <a class="btn-link btn-primary" href="#/domains">前往域名管理</a>
-          <a class="btn-link" href="#/cloudflare">绑定 Cloudflare</a>
+          <a class="btn-link btn-primary super-admin-only" href="#/domains">前往域名管理</a>
+          <a class="btn-link super-admin-only" href="#/cloudflare">绑定 Cloudflare</a>
         </div>
       </div>
 
@@ -846,11 +852,11 @@
         <div class="page-head">
           <div class="row-inline" style="gap:8px;">
             <button class="menu-toggle-btn" onclick="toggleMobileSidebar()" aria-label="打开菜单">☰</button>
-            <h1>🌐 域名管理</h1>
+            <h1 id="domains-page-title">🌐 域名管理</h1>
           </div>
           <div class="row-inline">
             <button onclick="renderDomainsList()">🔄 刷新</button>
-            <button class="btn-primary" onclick="openAddDomainModal()">➕ 添加域名</button>
+            <button class="btn-primary super-admin-only" onclick="openAddDomainModal()">➕ 添加域名</button>
           </div>
         </div>
         <div class="card" style="padding:0;overflow:hidden;">
@@ -859,8 +865,8 @@
               <thead>
                 <tr>
                   <th>域名</th>
-                  <th style="width:180px;">状态</th>
-                  <th style="text-align:right;width:130px;">操作</th>
+                  <th id="domains-th-status" style="width:200px;">状态</th>
+                  <th style="text-align:right;width:150px;">操作</th>
                 </tr>
               </thead>
               <tbody id="domains-tbody"></tbody>
@@ -880,15 +886,15 @@
           </div>
           <div class="row-inline">
             <button onclick="quickTestSend(S.selectedDomain)">🧪 发测试信</button>
-            <button class="btn-danger" onclick="delDomain(S.selectedDomain)">删除域名</button>
+            <button class="btn-danger super-admin-only" onclick="delDomain(S.selectedDomain)">删除域名</button>
           </div>
         </div>
 
         <div class="card" style="padding-top:6px;">
           <div class="subtabs">
-            <a class="subtab active" data-sub="rules" id="dtab-rules" href="#/domains">⚙️ 收发规则</a>
-            <a class="subtab" data-sub="dns" id="dtab-dns" href="#/domains">📋 DNS 记录与检测</a>
-            <a class="subtab" data-sub="tls" id="dtab-tls" href="#/domains">🔒 TLS 证书</a>
+            <a class="subtab active super-admin-only" data-sub="rules" id="dtab-rules" href="#/domains">⚙️ 收发规则</a>
+            <a class="subtab super-admin-only" data-sub="dns" id="dtab-dns" href="#/domains">📋 DNS 记录与检测</a>
+            <a class="subtab super-admin-only" data-sub="tls" id="dtab-tls" href="#/domains">🔒 TLS 证书</a>
             <a class="subtab" data-sub="accounts" id="dtab-accounts" href="#/domains">👤 该域邮箱账号</a>
           </div>
 
@@ -942,12 +948,12 @@
           <!-- Subtab 4: Domain Mailboxes -->
           <div id="dsub-accounts" class="hidden">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
-              <div class="muted">设为「⭐ 管理邮箱」后可用该邮箱和密码登录完整管理后台；其他普通邮箱登录后仅能访问自己的网页邮箱，无任何管理权限。</div>
+              <div id="dd-accounts-desc" class="muted">权限一级级递减：系统管理员 → 普通管理员 → 特权用户 → 普通用户。</div>
               <button class="btn-primary btn-sm" onclick="openCreateMailboxModal()">➕ 新建该域邮箱</button>
             </div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>邮箱地址</th><th style="width:130px;">角色权限</th><th>显示名</th><th>自动转发</th><th style="text-align:right;">操作</th></tr></thead>
+                <thead><tr><th>邮箱地址</th><th style="width:140px;">角色权限</th><th>显示名</th><th>自动转发</th><th style="text-align:right;">操作</th></tr></thead>
                 <tbody id="dd-accounts-tbody"></tbody>
               </table>
             </div>
@@ -1206,10 +1212,10 @@
     <label class="field"><span>密码（至少 6 位，用于网页与客户端登录）</span><input id="cmb-pass" type="password" /></label>
     <label class="field"><span>显示名称（可选）</span><input id="cmb-name" placeholder="例如 Work" /></label>
     <label class="field"><span>独立自动转发目标（可选）</span><input id="cmb-fwd" placeholder="留空不转发" /></label>
-    <div class="toggle-row" style="margin-bottom:14px;">
-      <span>⭐ 设为管理邮箱（默认关闭，普通邮箱仅能进自己邮箱）</span>
-      <label class="switch"><input type="checkbox" id="cmb-admin" /><span class="slider"></span></label>
-    </div>
+    <label class="field">
+      <span>角色权限（由高到低递减）</span>
+      <select id="cmb-role"></select>
+    </label>
     <div class="row-inline" style="justify-content:flex-end;">
       <button onclick="closeModal('create-mb-modal')">取消</button>
       <button class="btn-primary" onclick="doCreateDomainMailbox()">创建邮箱</button>
@@ -1229,10 +1235,10 @@
     <label class="field"><span>重置密码（至少 6 位，留空表示不修改）</span><input id="emb-pass" type="password" placeholder="留空不修改密码" /></label>
     <label class="field"><span>自动转发目标邮箱（留空则关闭转发）</span><input id="emb-fwd" placeholder="例如 your@qq.com" /></label>
     <div class="toggle-row"><span>转发时保留本地副本</span><label class="switch"><input type="checkbox" id="emb-keep" checked /><span class="slider"></span></label></div>
-    <div class="toggle-row" style="margin-bottom:14px;">
-      <span>⭐ 设为管理邮箱（允许登录完整管理后台）</span>
-      <label class="switch"><input type="checkbox" id="emb-admin" /><span class="slider"></span></label>
-    </div>
+    <label class="field" style="margin-top:10px;">
+      <span>角色权限（变更后该邮箱活跃会话将自动下线重登）</span>
+      <select id="emb-role"></select>
+    </label>
     <div class="row-inline" style="justify-content:flex-end;">
       <button onclick="closeModal('edit-mb-modal')">取消</button>
       <button class="btn-primary" onclick="doSaveEditMailbox()">保存修改</button>
@@ -1330,7 +1336,37 @@ function copyText(txt) {
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function fmtDate(iso) { if (!iso) return ''; try { return new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } }
 function fmtAddrList(arr) { return (arr && arr.length) ? arr.map(a => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') : ''; }
-function isAdminUser() { return Boolean(S.status && S.status.role === 'admin'); }
+const ROLE_META = {
+  super_admin: { label: '👑 系统管理员', short: '系统管理员', badge: 'badge-purple', sbCls: '',           desc: '全部系统权限（与主账号密码+2FA完全一致）' },
+  admin:       { label: '🛡️ 普通管理员', short: '普通管理员', badge: 'badge-blue',   sbCls: 'role-admin', desc: '查看/收发所有域名、管理邀请码、配置特权/普通用户（无域名配置/CF/安全页）' },
+  privileged:  { label: '⚡ 特权用户',   short: '特权用户',   badge: 'badge-ok',     sbCls: 'role-priv',  desc: '可收发所在域名的任意子域名与别名邮箱' },
+  user:        { label: '👤 普通用户',   short: '普通用户',   badge: 'badge-gray',   sbCls: 'role-user',  desc: '仅限本人独立邮箱收发' },
+};
+function userRole() { return (S.status && S.status.role) ? S.status.role : 'user'; }
+function isSuperAdmin() { return userRole() === 'super_admin'; }
+function isAdminUser() { return ['super_admin', 'admin'].includes(userRole()); }
+function isPrivilegedUser() { return userRole() === 'privileged'; }
+function canWildcardSend() { return ['super_admin', 'admin', 'privileged'].includes(userRole()); }
+function hasMailboxSelf() { return Boolean(S.status && S.status.mailbox_email); }
+function roleMeta(r) { return ROLE_META[r] || ROLE_META.user; }
+function roleBadgeHtml(r) { const m = roleMeta(r); return `<span class="badge ${m.badge}" title="${esc(m.desc)}">${m.label}</span>`; }
+function populateRoleSelect(selId, currentRole='user') {
+  const el = document.getElementById(selId);
+  if (!el) return;
+  const opts = isSuperAdmin()
+    ? [
+        ['user', '👤 普通用户（仅限本人邮箱收发）'],
+        ['privileged', '⚡ 特权用户（所在域任意子域与别名收发）'],
+        ['admin', '🛡️ 普通管理员（全域名收发 / 邀请码 / 配置特权用户）'],
+        ['super_admin', '👑 系统管理员（全部权限，与主账号+2FA一致）'],
+      ]
+    : [
+        ['user', '👤 普通用户（仅限本人邮箱收发）'],
+        ['privileged', '⚡ 特权用户（所在域任意子域与别名收发）'],
+      ];
+  el.innerHTML = opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+  el.value = opts.some(([v]) => v === currentRole) ? currentRole : 'user';
+}
 function togglePwVis(inputId, btn) {
   const el = document.getElementById(inputId); if (!el) return;
   const show = el.type === 'password';
@@ -1431,33 +1467,46 @@ async function enterApp() {
   document.getElementById('view-register').classList.add('hidden');
   document.getElementById('view-app').classList.remove('hidden');
 
+  const superAdm = isSuperAdmin();
   const admin = isAdminUser();
+  const priv = isPrivilegedUser();
+  const selfMb = hasMailboxSelf();
+
+  document.querySelectorAll('.super-admin-only').forEach(el => el.classList.toggle('hidden', !superAdm));
   document.querySelectorAll('.sidebar .admin-only').forEach(el => el.classList.toggle('hidden', !admin));
-  document.querySelectorAll('.sidebar .mailbox-only').forEach(el => el.classList.toggle('hidden', admin));
+  document.querySelectorAll('.sidebar .mailbox-self-only').forEach(el => el.classList.toggle('hidden', !selfMb));
+
+  const domNavLbl = document.getElementById('nav-domains-label');
+  if (domNavLbl) domNavLbl.textContent = superAdm ? '🌐 域名管理' : '🌐 域名与用户';
+  const domPageTitle = document.getElementById('domains-page-title');
+  if (domPageTitle) domPageTitle.textContent = superAdm ? '🌐 域名管理' : '🌐 域名与用户';
+
   updatePendingBadge(S.status.pending_applications || 0);
 
   const displayUser = S.status.username || 'admin';
   document.getElementById('sb-user').textContent = displayUser;
   document.getElementById('sb-user').title = displayUser;
   document.getElementById('sb-avatar').textContent = avatarInitial(displayUser);
+
+  const role = userRole();
+  const rm = roleMeta(role);
   const roleEl = document.getElementById('sb-role');
-  if (!admin) {
-    roleEl.textContent = '普通邮箱';
-    roleEl.className = 'sb-role role-mb';
-  } else if (S.status.login_type === 'admin_mailbox') {
-    roleEl.textContent = '⭐ 管理邮箱';
-    roleEl.className = 'sb-role';
+  if (role === 'super_admin' && S.status.login_type === 'panel_admin' && S.status.totp_enabled) {
+    roleEl.textContent = '👑 系统管理员 · 2FA';
   } else {
-    roleEl.textContent = S.status.totp_enabled ? '超级管理员 · 2FA' : '超级管理员';
-    roleEl.className = 'sb-role';
+    roleEl.textContent = rm.label;
   }
+  roleEl.className = `sb-role ${rm.sbCls}`.trim();
 
   const selfChip = document.getElementById('wm-self-chip');
-  if (!admin && S.status.mailbox_email) {
+  if (priv && S.status.mailbox_domain) {
+    selfChip.textContent = `⚡ 特权 · @${S.status.mailbox_domain} 任意子域/别名`;
+    selfChip.className = 'badge badge-ok';
+  } else if (!admin && S.status.mailbox_email) {
     selfChip.textContent = S.status.mailbox_email;
-    selfChip.classList.remove('hidden');
+    selfChip.className = 'badge badge-blue';
   } else {
-    selfChip.classList.add('hidden');
+    selfChip.className = 'badge badge-blue hidden';
   }
 
   await refreshCoreData();
@@ -1480,24 +1529,43 @@ async function refreshCoreData() {
   const stRes = await api('/api/status');
   S.status = stRes;
 
-  if (!isAdminUser()) {
-    const selfRes = await api('/api/mailbox/self');
+  const superAdm = isSuperAdmin();
+  const admin = isAdminUser();
+  const priv = isPrivilegedUser();
+
+  if (!admin) {
+    const [selfRes, rRes] = await Promise.all([
+      api('/api/mailbox/self'),
+      priv ? api('/api/webmail/recent-senders').catch(() => ({ senders: [] })) : Promise.resolve({ senders: [] }),
+    ]);
     S.selfMailbox = selfRes;
-    S.domains = [];
+    S.domains = selfRes.domain ? [{ domain: selfRes.domain, mail_hostname: selfRes.mail_hostname }] : [];
     S.mailboxes = [selfRes];
-    S.recentSenders = [selfRes.email];
+    S.recentSenders = priv ? (rRes.senders || [selfRes.email]) : [selfRes.email];
     S.certs = [];
     S.activeDomain = selfRes.domain || 'all';
-    S.activeMailboxFilter = selfRes.email || '';
+    S.activeMailboxFilter = priv ? '' : (selfRes.email || '');
+
+    if (priv) {
+      const cpDomSel = document.getElementById('cp-domain');
+      cpDomSel.innerHTML = selfRes.domain
+        ? `<option value="${esc(selfRes.domain)}">${esc(selfRes.domain)}</option>`
+        : '<option value="">无可用域名</option>';
+      const recSel = document.getElementById('cp-recent-sel');
+      const uniqRec = [...new Set([selfRes.email, ...S.recentSenders])];
+      recSel.innerHTML = '<option value="">🕘 快速填充最近发件...</option>' +
+        uniqRec.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+    }
     return;
   }
 
-  const [dRes, mRes, rRes, tRes] = await Promise.all([
+  const reqs = [
     api('/api/domains'),
     api('/api/mailboxes'),
     api('/api/webmail/recent-senders'),
-    api('/api/tls/status').catch(() => ({ certificates: [] })),
-  ]);
+    superAdm ? api('/api/tls/status').catch(() => ({ certificates: [] })) : Promise.resolve({ certificates: [] }),
+  ];
+  const [dRes, mRes, rRes, tRes] = await Promise.all(reqs);
   S.domains = dRes.domains || []; S.mailboxes = mRes.mailboxes || [];
   S.recentSenders = rRes.senders || []; S.certs = tRes.certificates || [];
   updatePendingBadge(S.status.pending_applications || 0);
@@ -1557,12 +1625,19 @@ function activateTabChrome(tab) {
 }
 
 async function applyRouteFromHash() {
+  const superAdm = isSuperAdmin();
   const admin = isAdminUser();
+  const selfMb = hasMailboxSelf();
   const raw = (location.hash || '').replace(/^#\/?/, '').trim();
   const parts = raw ? raw.split('/').map(p => decodeURIComponent(p)) : [];
-  let top = parts[0] || (!admin ? 'webmail' : (S.domains.length === 0 ? 'domains' : 'webmail'));
+  let top = parts[0] || (!admin ? 'webmail' : (superAdm && S.domains.length === 0 ? 'domains' : 'webmail'));
 
-  if (!admin && top !== 'webmail' && top !== 'account') {
+  const allowedTops = new Set(['webmail']);
+  if (selfMb) allowedTops.add('account');
+  if (admin) { allowedTops.add('domains'); allowedTops.add('invites'); }
+  if (superAdm) { allowedTops.add('cloudflare'); allowedTops.add('security'); }
+
+  if (!allowedTops.has(top)) {
     top = 'webmail';
     history.replaceState(null, '', '#/webmail');
   } else if (!raw) {
@@ -1589,7 +1664,7 @@ async function applyRouteFromHash() {
     return;
   }
 
-  if (top === 'account' && !admin) {
+  if (top === 'account' && selfMb) {
     activateTabChrome('account');
     loadAccountTab();
     return;
@@ -1598,9 +1673,16 @@ async function applyRouteFromHash() {
   if (top === 'domains' && admin) {
     activateTabChrome('domains');
     const dom = parts[1] || '';
-    const sub = parts[2] || 'rules';
+    const defaultSub = superAdm ? 'rules' : 'accounts';
+    const requestedSub = parts[2] || defaultSub;
+    const effectiveSub = superAdm
+      ? (['rules','dns','tls','accounts'].includes(requestedSub) ? requestedSub : 'rules')
+      : 'accounts';
     if (dom) {
-      await openDomainDetail(dom, ['rules','dns','tls','accounts'].includes(sub) ? sub : 'rules', true);
+      if (!superAdm && parts[2] && parts[2] !== 'accounts') {
+        history.replaceState(null, '', `#/domains/${encodeURIComponent(dom)}/accounts`);
+      }
+      await openDomainDetail(dom, effectiveSub, true);
     } else {
       S.selectedDomain = '';
       await renderDomainsList();
@@ -1614,14 +1696,14 @@ async function applyRouteFromHash() {
     return;
   }
 
-  if (top === 'cloudflare' && admin) {
+  if (top === 'cloudflare' && superAdm) {
     activateTabChrome('cloudflare');
     loadHealth();
     loadCFConfig();
     return;
   }
 
-  if (top === 'security' && admin) {
+  if (top === 'security' && superAdm) {
     activateTabChrome('security');
     const aiSub = ['mcp','http','skill'].includes(parts[1]) ? parts[1] : 'mcp';
     switchAiSubtab(aiSub);
@@ -1732,7 +1814,10 @@ async function loadWebmail(roleOverride, silent=false) {
     const curF = S.folders.find(f => (f.role || f.id) === S.activeFolderRole);
     document.getElementById('wm-list-title').textContent = curF ? (ROLE_NAMES[curF.role] || curF.name) : '邮件列表';
     const scopeEl = document.getElementById('wm-scope-badge');
-    if (!isAdminUser()) {
+    if (isPrivilegedUser()) {
+      scopeEl.textContent = `@${S.status.mailbox_domain || S.activeDomain}（含任意子域/别名）`;
+      scopeEl.className = 'badge badge-ok';
+    } else if (!isAdminUser()) {
       scopeEl.textContent = S.status.mailbox_email || '我的邮箱';
       scopeEl.className = 'badge badge-blue';
     } else {
@@ -1755,7 +1840,7 @@ function renderMailList() {
     return;
   }
   const isSent = S.activeFolderRole === 'sent';
-  const showRecipientChip = isAdminUser();
+  const showRecipientChip = canWildcardSend();
   listEl.innerHTML = items.map(m => {
     const unread = !(m.keywords && m.keywords.$seen), starred = Boolean(m.keywords && m.keywords.$flagged);
     const mbEmail = m._mailbox_email || '';
@@ -1830,7 +1915,7 @@ function renderMessageDetail(m) {
   for (const p of (m.textBody || [])) { if (bv[p.partId]) textBody += bv[p.partId].value; }
   const attsHtml = (m.attachments || []).map(a => `<a href="/api/webmail/blob/${encodeURIComponent(a.blobId)}?mailbox_email=${encodeURIComponent(mbEmail)}&name=${encodeURIComponent(a.name||'file')}&type=${encodeURIComponent(a.type||'application/octet-stream')}" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:4px 10px;background:#f1f5f9;border-radius:7px;text-decoration:none;color:var(--text);font-size:12px;margin:4px 6px 0 0;">📎 ${esc(a.name||'附件')} (${Math.ceil((a.size||0)/1024)}KB)</a>`).join('');
 
-  const replyBtnText = isAdminUser() ? '↩️ 用原地址回复' : '↩️ 回复';
+  const replyBtnText = canWildcardSend() ? '↩️ 用原地址回复' : '↩️ 回复';
   const senderLabel = (m.from && m.from[0]) ? (m.from[0].name || m.from[0].email) : '?';
   pane.innerHTML = `
     <div class="wm-mobile-back">
@@ -1972,11 +2057,11 @@ function applyRecentSender(val) {
 }
 
 function openCompose(preset={}) {
-  const admin = isAdminUser();
+  const wildcard = canWildcardSend();
   const adminWrap = document.getElementById('cp-from-admin-wrap');
   const mbWrap = document.getElementById('cp-from-mailbox-wrap');
 
-  if (!admin) {
+  if (!wildcard) {
     adminWrap.classList.add('hidden');
     mbWrap.classList.remove('hidden');
     document.getElementById('cp-from-locked').textContent = S.status.mailbox_email || '';
@@ -1984,11 +2069,12 @@ function openCompose(preset={}) {
     adminWrap.classList.remove('hidden');
     mbWrap.classList.add('hidden');
     if (!S.domains.length) {
-      toast('请先在「域名管理」中添加至少一个邮局域名', 'err');
-      switchTab('domains');
+      toast('暂无可用邮局域名', 'err');
+      if (isSuperAdmin()) switchTab('domains');
       return;
     }
-    const parsed = preset.from ? parseFromAddress(preset.from) : {
+    const defaultFrom = isPrivilegedUser() ? (S.status.mailbox_email || '') : '';
+    const parsed = (preset.from || defaultFrom) ? parseFromAddress(preset.from || defaultFrom) : {
       prefix: '',
       subdomain: '',
       domain: (S.activeDomain && S.activeDomain !== 'all' && S.domains.some(d => d.domain === S.activeDomain))
@@ -2012,7 +2098,7 @@ function openCompose(preset={}) {
   document.getElementById('cp-files').value = '';
   document.getElementById('compose-modal').classList.remove('hidden');
   setTimeout(() => {
-    const focusEl = (!admin || document.getElementById('cp-prefix').value.trim()) ? document.getElementById('cp-to') : document.getElementById('cp-prefix');
+    const focusEl = (!wildcard || document.getElementById('cp-prefix').value.trim()) ? document.getElementById('cp-to') : document.getElementById('cp-prefix');
     if (focusEl) focusEl.focus();
   }, 50);
 }
@@ -2043,7 +2129,7 @@ function genRandomFrom(withSub) {
 }
 
 async function doSendMail() {
-  const fromAddr = isAdminUser() ? getComposedFromAddress() : (S.status.mailbox_email || '');
+  const fromAddr = canWildcardSend() ? getComposedFromAddress() : (S.status.mailbox_email || '');
   if (!fromAddr) {
     toast('请先填写发件人前缀（例如 admin、pay 或任意英文数字）', 'err');
     document.getElementById('cp-prefix').focus();
@@ -2121,41 +2207,56 @@ async function doAddDomain() {
 
 async function renderDomainsList() {
   await refreshCoreData();
+  const superAdm = isSuperAdmin();
   document.getElementById('domains-list-view').classList.remove('hidden');
   document.getElementById('domain-detail-view').classList.add('hidden');
+  const thSt = document.getElementById('domains-th-status');
+  if (thSt) thSt.textContent = superAdm ? '状态' : '该域用户统计';
   const tb = document.getElementById('domains-tbody');
   if (!S.domains.length) {
-    tb.innerHTML = `<tr><td colspan="3" style="text-align:center;padding:36px;" class="muted">尚未添加任何邮局域名，请点击右上角「➕ 添加域名」</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="3" style="text-align:center;padding:36px;" class="muted">${superAdm ? '尚未添加任何邮局域名，请点击右上角「➕ 添加域名」' : '系统尚未配置任何邮局域名，请联系系统管理员添加'}</td></tr>`;
     return;
   }
   tb.innerHTML = S.domains.map(d => {
-    const cert = findCertForHost(d.mail_hostname);
-    const statusHtml = cert
-      ? `<span class="badge badge-ok">🔒 已就绪</span>`
-      : `<span class="badge badge-warn">⚠️ 待签发证书</span>`;
-    const href = `#/domains/${encodeURIComponent(d.domain)}/rules`;
+    const href = superAdm
+      ? `#/domains/${encodeURIComponent(d.domain)}/rules`
+      : `#/domains/${encodeURIComponent(d.domain)}/accounts`;
+    let statusHtml = '';
+    if (superAdm) {
+      const cert = findCertForHost(d.mail_hostname);
+      statusHtml = cert
+        ? `<span class="badge badge-ok">🔒 已就绪</span>`
+        : `<span class="badge badge-warn">⚠️ 待签发证书</span>`;
+    } else {
+      const domMbs = S.mailboxes.filter(m => m.domain === d.domain);
+      const privCnt = domMbs.filter(m => m.role === 'privileged').length;
+      statusHtml = `<span class="badge badge-gray">${domMbs.length} 个邮箱</span>` +
+        (privCnt > 0 ? ` <span class="badge badge-ok">⚡ ${privCnt} 特权</span>` : '');
+    }
     return `<tr class="dom-row" onclick="navigateHash('${href}')">
       <td style="vertical-align:middle;">
         <a href="${href}" onclick="event.stopPropagation()" style="font-weight:700;font-size:15px;color:var(--text);text-decoration:none;">🌐 ${esc(d.domain)}</a>
       </td>
       <td style="vertical-align:middle;">${statusHtml}</td>
       <td class="actions-cell" style="vertical-align:middle;" onclick="event.stopPropagation()">
-        <a class="btn-link btn-primary btn-sm" href="${href}">进入管理 →</a>
+        <a class="btn-link btn-primary btn-sm" href="${href}">${superAdm ? '进入管理 →' : '👤 管理用户 →'}</a>
       </td>
     </tr>`;
   }).join('');
 }
 
 async function openDomainDetail(domain, subtab='rules', fromRouter=false) {
+  const superAdm = isSuperAdmin();
+  const safeSub = superAdm ? subtab : 'accounts';
   if (!fromRouter) {
-    navigateHash(`#/domains/${encodeURIComponent(domain)}/${subtab}`);
+    navigateHash(`#/domains/${encodeURIComponent(domain)}/${safeSub}`);
     return;
   }
   await refreshCoreData();
   const d = S.domains.find(x => x.domain === domain);
   if (!d) { navigateHash('#/domains'); return; }
   S.selectedDomain = domain;
-  S.selectedDomainSubtab = subtab;
+  S.selectedDomainSubtab = safeSub;
 
   document.getElementById('domains-list-view').classList.add('hidden');
   document.getElementById('domain-detail-view').classList.remove('hidden');
@@ -2168,32 +2269,37 @@ async function openDomainDetail(domain, subtab='rules', fromRouter=false) {
     if (el) el.href = `#/domains/${encDom}/${k}`;
   });
 
-  const cert = findCertForHost(d.mail_hostname);
-  document.getElementById('dd-badges').innerHTML = `
-    <span class="badge badge-gray">MX: ${esc(d.mail_hostname)}</span>
-    ${cert ? `<span class="badge badge-ok">🔒 TLS 有效至 ${esc((cert.not_after||'').slice(0,10))}</span>` : '<span class="badge badge-warn">未签发 TLS</span>'}
-  `;
+  if (superAdm) {
+    const cert = findCertForHost(d.mail_hostname);
+    document.getElementById('dd-badges').innerHTML = `
+      <span class="badge badge-gray">MX: ${esc(d.mail_hostname)}</span>
+      ${cert ? `<span class="badge badge-ok">🔒 TLS 有效至 ${esc((cert.not_after||'').slice(0,10))}</span>` : '<span class="badge badge-warn">未签发 TLS</span>'}
+    `;
+    // Populate Rules form
+    document.getElementById('dd-host').value = d.mail_hostname || '';
+    const domMbs = S.mailboxes.filter(m => m.domain === d.domain);
+    const tgtSel = document.getElementById('dd-target');
+    tgtSel.innerHTML = domMbs.map(m => `<option value="${esc(m.email)}">${esc(m.email)}</option>`).join('');
+    if (d.catchall_target) tgtSel.value = d.catchall_target;
+    document.getElementById('dd-ca').checked = Boolean(d.catchall_enabled);
+    document.getElementById('dd-wsub').checked = Boolean(d.wildcard_subdomain_enabled);
+    document.getElementById('dd-wsend').checked = Boolean(d.wildcard_send_enabled);
+  } else {
+    document.getElementById('dd-badges').innerHTML = `<span class="badge badge-blue">🛡️ 普通管理员视图 · 仅可配置该域用户</span>`;
+  }
 
-  // Populate Rules form
-  document.getElementById('dd-host').value = d.mail_hostname || '';
-  const domMbs = S.mailboxes.filter(m => m.domain === d.domain);
-  const tgtSel = document.getElementById('dd-target');
-  tgtSel.innerHTML = domMbs.map(m => `<option value="${esc(m.email)}">${esc(m.email)}</option>`).join('');
-  if (d.catchall_target) tgtSel.value = d.catchall_target;
-  document.getElementById('dd-ca').checked = Boolean(d.catchall_enabled);
-  document.getElementById('dd-wsub').checked = Boolean(d.wildcard_subdomain_enabled);
-  document.getElementById('dd-wsend').checked = Boolean(d.wildcard_send_enabled);
-
-  switchDomainSubtab(subtab);
+  switchDomainSubtab(safeSub);
 }
 
 function switchDomainSubtab(sub) {
-  S.selectedDomainSubtab = sub;
-  document.querySelectorAll('#domain-detail-view .subtab').forEach(el => el.classList.toggle('active', el.dataset.sub === sub));
-  ['rules','dns','tls','accounts'].forEach(k => document.getElementById('dsub-' + k).classList.toggle('hidden', k !== sub));
-  if (sub === 'dns') loadCurrentDomainDNS();
-  if (sub === 'tls') renderDomainDetailTLS();
-  if (sub === 'accounts') renderDomainAccounts();
+  const superAdm = isSuperAdmin();
+  const safeSub = superAdm ? sub : 'accounts';
+  S.selectedDomainSubtab = safeSub;
+  document.querySelectorAll('#domain-detail-view .subtab').forEach(el => el.classList.toggle('active', el.dataset.sub === safeSub));
+  ['rules','dns','tls','accounts'].forEach(k => document.getElementById('dsub-' + k).classList.toggle('hidden', k !== safeSub));
+  if (superAdm && safeSub === 'dns') loadCurrentDomainDNS();
+  if (superAdm && safeSub === 'tls') renderDomainDetailTLS();
+  if (safeSub === 'accounts') renderDomainAccounts();
 }
 
 async function saveCurrentDomainRules() {
@@ -2360,8 +2466,15 @@ async function enableCurrentDomainTLS() {
 
 function renderDomainAccounts() {
   const dom = S.selectedDomain;
+  const superAdm = isSuperAdmin();
   const domObj = S.domains.find(d => d.domain === dom);
   const catchallTarget = domObj ? (domObj.catchall_target || '').toLowerCase() : '';
+  const descEl = document.getElementById('dd-accounts-desc');
+  if (descEl) {
+    descEl.innerHTML = superAdm
+      ? '权限一级级递减：<strong>👑 系统管理员</strong>（全部权限，同主账号+2FA） → <strong>🛡️ 普通管理员</strong>（全域名收发 / 邀请码 / 配置特权用户） → <strong>⚡ 特权用户</strong>（所在域任意子域与别名收发） → <strong>👤 普通用户</strong>（仅限本人邮箱）。'
+      : '您当前为 <strong>🛡️ 普通管理员</strong>，可新建邮箱并配置 <strong>⚡ 特权用户</strong>（可收发该域任意子域与别名）或 <strong>👤 普通用户</strong>；管理员账号仅限系统管理员修改。';
+  }
   const list = S.mailboxes.filter(m => m.domain === dom);
   const tb = document.getElementById('dd-accounts-tbody');
   if (!list.length) {
@@ -2370,40 +2483,65 @@ function renderDomainAccounts() {
   }
   tb.innerHTML = list.map(m => {
     const isCatchall = m.email.toLowerCase() === catchallTarget;
-    const isAdminMb = Boolean(m.is_admin);
+    const mRole = m.role || (m.is_admin ? 'super_admin' : 'user');
+    const isTargetAdmin = (mRole === 'super_admin' || mRole === 'admin');
+
+    let actionsHtml = '';
+    if (superAdm) {
+      actionsHtml = `
+        <select class="role-select-inline" onchange="quickSetMailboxRole('${esc(m.email)}', this.value, '${esc(mRole)}')" title="快速切换权限级别">
+          <option value="user" ${mRole==='user'?'selected':''}>👤 普通用户</option>
+          <option value="privileged" ${mRole==='privileged'?'selected':''}>⚡ 特权用户</option>
+          <option value="admin" ${mRole==='admin'?'selected':''}>🛡️ 普通管理员</option>
+          <option value="super_admin" ${mRole==='super_admin'?'selected':''}>👑 系统管理员</option>
+        </select>
+        <button class="btn-sm" onclick="openEditMailboxModal('${esc(m.email)}')">编辑</button>
+        ${!isCatchall ? `<button class="btn-danger btn-sm" onclick="delMailbox('${esc(m.email)}')">删除</button>` : ''}
+      `;
+    } else if (isTargetAdmin) {
+      actionsHtml = '<span class="muted" style="font-size:12px;">仅系统管理员可操作</span>';
+    } else {
+      const nextRole = mRole === 'privileged' ? 'user' : 'privileged';
+      const toggleTxt = mRole === 'privileged' ? '降为普通用户' : '⚡ 设为特权用户';
+      actionsHtml = `
+        <button class="btn-sm" onclick="quickSetMailboxRole('${esc(m.email)}', '${nextRole}', '${esc(mRole)}')">${toggleTxt}</button>
+        <button class="btn-sm" onclick="openEditMailboxModal('${esc(m.email)}')">编辑</button>
+        ${!isCatchall ? `<button class="btn-danger btn-sm" onclick="delMailbox('${esc(m.email)}')">删除</button>` : ''}
+      `;
+    }
+
     return `<tr>
       <td>
         <code>${esc(m.email)}</code>
         ${isCatchall ? '<span class="badge badge-blue" style="margin-left:4px;">兜底主邮箱</span>' : ''}
       </td>
-      <td>
-        ${isAdminMb ? '<span class="badge badge-purple">⭐ 管理邮箱</span>' : '<span class="badge badge-gray">普通邮箱</span>'}
-      </td>
+      <td>${roleBadgeHtml(mRole)}</td>
       <td>${esc(m.display_name || '-')}</td>
       <td>${m.forward_enabled && m.forward_to ? `<span class="badge badge-ok">→ ${esc(m.forward_to)}</span>${m.forward_keep_copy ? ' <span class="muted">(留副本)</span>' : ''}` : '<span class="muted">未开启</span>'}</td>
-      <td class="actions-cell">
-        <button class="btn-sm" onclick="toggleMailboxAdmin('${esc(m.email)}', ${!isAdminMb})">${isAdminMb ? '取消管理' : '⭐ 设为管理邮箱'}</button>
-        <button class="btn-sm" onclick="openEditMailboxModal('${esc(m.email)}')">编辑</button>
-        ${!isCatchall ? `<button class="btn-danger btn-sm" onclick="delMailbox('${esc(m.email)}')">删除</button>` : ''}
-      </td>
+      <td class="actions-cell">${actionsHtml}</td>
     </tr>`;
   }).join('');
 }
 
-async function toggleMailboxAdmin(emailAddr, makeAdmin) {
-  const actionTxt = makeAdmin
-    ? `确认将 ${emailAddr} 设为「管理邮箱」？设置后用该邮箱和密码可登录完整管理后台。`
-    : `确认取消 ${emailAddr} 的管理邮箱权限？取消后该邮箱登录后只能看自己的邮箱。`;
-  if (!confirm(actionTxt)) return;
+async function quickSetMailboxRole(emailAddr, newRole, prevRole) {
+  if (newRole === prevRole) return;
+  const rm = roleMeta(newRole);
+  if (!confirm(`确认将 ${emailAddr} 的权限修改为「${rm.label}」？\n说明：${rm.desc}\n（变更后该邮箱活跃会话将自动下线重登）`)) {
+    renderDomainAccounts();
+    return;
+  }
   try {
     await api(`/api/mailboxes/${encodeURIComponent(emailAddr)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ is_admin: Boolean(makeAdmin) }),
+      body: JSON.stringify({ role: newRole }),
     });
-    toast(makeAdmin ? `${emailAddr} 已设为管理邮箱` : `已取消 ${emailAddr} 的管理权限`);
+    toast(`${emailAddr} 已更新为 ${rm.label}`);
     await refreshCoreData();
     renderDomainAccounts();
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) {
+    toast(e.message, 'err');
+    renderDomainAccounts();
+  }
 }
 
 function openCreateMailboxModal() {
@@ -2412,7 +2550,7 @@ function openCreateMailboxModal() {
   document.getElementById('cmb-pass').value = '';
   document.getElementById('cmb-name').value = '';
   document.getElementById('cmb-fwd').value = '';
-  document.getElementById('cmb-admin').checked = false;
+  populateRoleSelect('cmb-role', 'user');
   document.getElementById('create-mb-modal').classList.remove('hidden');
 }
 
@@ -2426,7 +2564,7 @@ async function doCreateDomainMailbox() {
         domain: S.selectedDomain,
         password: document.getElementById('cmb-pass').value,
         display_name: document.getElementById('cmb-name').value.trim(),
-        is_admin: document.getElementById('cmb-admin').checked,
+        role: document.getElementById('cmb-role').value,
         forward_enabled: Boolean(fwd), forward_to: fwd,
       }),
     });
@@ -2439,13 +2577,14 @@ async function doCreateDomainMailbox() {
 
 function openEditMailboxModal(emailAddr) {
   const m = S.mailboxes.find(x => x.email === emailAddr); if (!m) return;
+  const mRole = m.role || (m.is_admin ? 'super_admin' : 'user');
   document.getElementById('emb-title').textContent = m.email;
   document.getElementById('emb-email').value = m.email;
   document.getElementById('emb-name').value = m.display_name || '';
   document.getElementById('emb-pass').value = '';
   document.getElementById('emb-fwd').value = m.forward_to || '';
   document.getElementById('emb-keep').checked = Boolean(m.forward_keep_copy);
-  document.getElementById('emb-admin').checked = Boolean(m.is_admin);
+  populateRoleSelect('emb-role', mRole);
   document.getElementById('edit-mb-modal').classList.remove('hidden');
 }
 
@@ -2459,7 +2598,7 @@ async function doSaveEditMailbox() {
       body: JSON.stringify({
         display_name: document.getElementById('emb-name').value.trim(),
         password: newPass || null,
-        is_admin: document.getElementById('emb-admin').checked,
+        role: document.getElementById('emb-role').value,
         forward_enabled: Boolean(newFwd),
         forward_to: newFwd,
         forward_keep_copy: document.getElementById('emb-keep').checked,
@@ -2478,8 +2617,11 @@ async function loadAccountTab() {
     S.selfMailbox = info;
     document.getElementById('self-email-txt').textContent = info.email || '';
     const host = info.mail_hostname || 'mail.example.com';
+    const rm = roleMeta(info.role || 'user');
     document.getElementById('self-client-box').innerHTML = `<table>
+      <tr><td>当前权限级别</td><td>${roleBadgeHtml(info.role || 'user')} <span class="muted" style="margin-left:6px;font-size:12px;">${esc(rm.desc)}</span></td></tr>
       <tr><td>邮箱用户名</td><td><code>${esc(info.email)}</code> <button class="btn-sm" onclick="copyText('${esc(info.email)}')">复制</button></td></tr>
+      ${info.role === 'privileged' ? `<tr><td>泛子域/别名范围</td><td><code>*@${esc(info.domain)}</code> 与 <code>*@*.${esc(info.domain)}</code>（网页邮箱可直接任意收发）</td></tr>` : ''}
       <tr><td>IMAP 收信</td><td><code>${esc(host)}</code> · <code>993</code> (SSL) / <code>143</code> (STARTTLS) <button class="btn-sm" onclick="copyText('${esc(host)}')">复制</button></td></tr>
       <tr><td>SMTP 发信</td><td><code>${esc(host)}</code> · <code>465</code> (SSL) / <code>587</code> (STARTTLS)</td></tr>
       <tr><td>自动转发</td><td>${info.forward_enabled && info.forward_to ? `<span class="badge badge-ok">→ ${esc(info.forward_to)}</span>` : '<span class="muted">未开启</span>'}</td></tr>

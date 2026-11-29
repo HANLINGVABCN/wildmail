@@ -158,8 +158,8 @@ async def _provision_ordinary_mailbox(
         """
         INSERT INTO mailboxes (
             email, domain, stalwart_account_id, display_name, password_enc,
-            is_admin, forward_enabled, forward_to, forward_keep_copy, created_at
-        ) VALUES (?, ?, ?, ?, ?, 0, 0, '', 1, ?)
+            is_admin, role, forward_enabled, forward_to, forward_keep_copy, created_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 'user', 0, '', 1, ?)
         """,
         (
             desired_email,
@@ -466,8 +466,8 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         conn.commit()
         conn.close()
 
-        # Auto-login as isolated ordinary mailbox
-        token = db.create_session(desired, pending_2fa=False, role="mailbox", mailbox_email=desired)
+        # Auto-login as isolated ordinary user mailbox
+        token = db.create_session(desired, pending_2fa=False, role="user", mailbox_email=desired)
         response.set_cookie("wildmail_session", token, httponly=True, samesite="lax", max_age=86400 * 7)
 
         return {
