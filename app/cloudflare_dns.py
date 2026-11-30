@@ -22,6 +22,22 @@ class CloudflareClient:
         self.api_token = api_token.strip()
         self.email = email.strip()
         self.global_key = global_key.strip()
+        self._client: Optional[httpx.AsyncClient] = None
+
+    async def __aenter__(self) -> "CloudflareClient":
+        self._client = httpx.AsyncClient(timeout=20.0)
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            try:
+                await self._client.aclose()
+            except Exception:
+                pass
+            self._client = None
 
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
@@ -35,14 +51,17 @@ class CloudflareClient:
         return h
 
     async def _req(self, method: str, path: str, **kwargs) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            r = await client.request(method, f"{CF_API_BASE}{path}", headers=self._headers(), **kwargs)
-            data = r.json()
-            if r.status_code >= 400 or not data.get("success", False):
-                errs = data.get("errors") or [{"message": r.text[:200]}]
-                msg = "; ".join(e.get("message", str(e)) for e in errs)
-                raise CloudflareError(f"Cloudflare API 错误: {msg}")
-            return data
+        if self._client is not None:
+            r = await self._client.request(method, f"{CF_API_BASE}{path}", headers=self._headers(), **kwargs)
+        else:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                r = await client.request(method, f"{CF_API_BASE}{path}", headers=self._headers(), **kwargs)
+        data = r.json()
+        if r.status_code >= 400 or not data.get("success", False):
+            errs = data.get("errors") or [{"message": r.text[:200]}]
+            msg = "; ".join(e.get("message", str(e)) for e in errs)
+            raise CloudflareError(f"Cloudflare API 错误: {msg}")
+        return data
 
     async def list_zones(self) -> list[dict[str, Any]]:
         data = await self._req("GET", "/zones", params={"per_page": 50})
@@ -51,14 +70,20 @@ class CloudflareClient:
             for z in data.get("result", [])
         ]
 
-    async def find_zone_for_domain(self, domain: str) -> Optional[dict[str, Any]]:
-        zones = await self.list_zones()
-        dom = domain.strip().lower().rstrip(".")
+    @staticmethod
+    def match_zone(zones: list[dict[str, Any]], fqdn: str) -> Optional[dict[str, Any]]:
+        dom = fqdn.strip().lower().rstrip(".")
+        if dom.startswith("*."):
+            dom = dom[2:]
         matches = [z for z in zones if dom == z["name"].lower() or dom.endswith("." + z["name"].lower())]
         if not matches:
             return None
         matches.sort(key=lambda z: len(z["name"]), reverse=True)
         return matches[0]
+
+    async def find_zone_for_domain(self, domain: str) -> Optional[dict[str, Any]]:
+        zones = await self.list_zones()
+        return self.match_zone(zones, domain)
 
     async def list_dns_records(self, zone_id: str, rtype: Optional[str] = None, name: Optional[str] = None) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"per_page": 200}
@@ -78,8 +103,18 @@ class CloudflareClient:
         priority: Optional[int] = None,
         proxied: Optional[bool] = None,
         match_prefix: Optional[str] = None,
+        existing_zone_records: Optional[list[dict[str, Any]]] = None,
     ) -> dict[str, Any]:
-        existing = await self.list_dns_records(zone_id, rtype=rtype, name=fqdn)
+        fqdn_norm = fqdn.strip().lower().rstrip(".")
+        if existing_zone_records is not None:
+            existing = [
+                r for r in existing_zone_records
+                if (r.get("type") or "").upper() == rtype.upper()
+                and (r.get("name") or "").strip().lower().rstrip(".") == fqdn_norm
+            ]
+        else:
+            existing = await self.list_dns_records(zone_id, rtype=rtype, name=fqdn)
+
         target_rec = None
         for rec in existing:
             if match_prefix:
@@ -102,6 +137,11 @@ class CloudflareClient:
             payload["proxied"] = proxied
 
         if target_rec:
+            same_content = (target_rec.get("content") or "").strip('"') == content.strip('"')
+            same_prio = (priority is None) or (target_rec.get("priority") == priority)
+            same_prox = (proxied is None or rtype not in ("A", "AAAA", "CNAME")) or (bool(target_rec.get("proxied")) == bool(proxied))
+            if same_content and same_prio and same_prox:
+                return {"action": "unchanged", "record": target_rec}
             res = await self._req("PUT", f"/zones/{zone_id}/dns_records/{target_rec['id']}", json=payload)
             return {"action": "updated", "record": res["result"]}
         else:

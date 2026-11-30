@@ -1481,7 +1481,10 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
     new_fwd_keep = (1 if req.forward_keep_copy else 0) if req.forward_keep_copy is not None else row["forward_keep_copy"]
 
     try:
-        await stalwart.ensure_domain(row["domain"], catchall_address=new_target if new_ca else "")
+        ca_changed = (new_ca != row["catchall_enabled"]) or (new_target != row["catchall_target"])
+        rules_changed = ca_changed or (new_wsub != row["wildcard_subdomain_enabled"]) or (new_wsend != row["wildcard_send_enabled"])
+        if ca_changed:
+            await stalwart.ensure_domain(row["domain"], catchall_address=new_target if new_ca else "")
         conn = db.get_conn()
         conn.execute(
             """
@@ -1496,7 +1499,11 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
         conn.commit()
         conn.close()
 
-        rule_sync = await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
+        rule_sync = (
+            await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
+            if rules_changed
+            else {"ok": True, "skipped": True}
+        )
 
         # Only sync forwarding on catch-all target mailbox when forwarding fields were explicitly updated
         fwd_res = None
@@ -1610,40 +1617,62 @@ async def api_domain_dns_sync_cf(domain: str, sess: dict = Depends(_require_supe
 
     cf = _get_cf_client()
     try:
-        zone = await cf.find_zone_for_domain(row["domain"])
-        if not zone:
-            raise HTTPException(status_code=400, detail=f"在你的 Cloudflare 账号中未找到匹配 {row['domain']} 的根域 Zone")
+        async with cf:
+            zones = await cf.list_zones()
+            zone = cf.match_zone(zones, row["domain"])
+            if not zone:
+                raise HTTPException(status_code=400, detail=f"在你的 Cloudflare 账号中未找到匹配 {row['domain']} 的根域 Zone")
 
-        conn = db.get_conn()
-        conn.execute(
-            "UPDATE domains SET cf_zone_id = ?, cf_zone_name = ? WHERE domain = ?",
-            (zone["id"], zone["name"], row["domain"]),
-        )
-        conn.commit()
-        conn.close()
-
-        records = cfdns.build_expected_dns_records(
-            domain=row["domain"],
-            mail_hostname=row["mail_hostname"],
-            public_ip=pub_ip,
-            dkim_selector=row.get("dkim_selector", ""),
-            dkim_txt=row.get("dkim_public_key", ""),
-            wildcard_subdomain_enabled=bool(row["wildcard_subdomain_enabled"]),
-            zone_name=zone["name"],
-            dkim_keys=dkim_keys,
-        )
-        sync_results = []
-        for rec in records:
-            res = await cf.upsert_dns_record(
-                zone_id=zone["id"],
-                rtype=rec["type"],
-                fqdn=rec["fqdn"],
-                content=rec["content"],
-                priority=rec["priority"],
-                proxied=rec["proxied"],
-                match_prefix=rec["match_prefix"],
+            conn = db.get_conn()
+            conn.execute(
+                "UPDATE domains SET cf_zone_id = ?, cf_zone_name = ? WHERE domain = ?",
+                (zone["id"], zone["name"], row["domain"]),
             )
-            sync_results.append({"key": rec["key"], "fqdn": rec["fqdn"], "type": rec["type"], "action": res["action"]})
+            conn.commit()
+            conn.close()
+
+            records = cfdns.build_expected_dns_records(
+                domain=row["domain"],
+                mail_hostname=row["mail_hostname"],
+                public_ip=pub_ip,
+                dkim_selector=row.get("dkim_selector", ""),
+                dkim_txt=row.get("dkim_public_key", ""),
+                wildcard_subdomain_enabled=bool(row["wildcard_subdomain_enabled"]),
+                zone_name=zone["name"],
+                dkim_keys=dkim_keys,
+            )
+
+            # Resolve target Cloudflare zone per record so cross-zone mail_hostname (e.g. mx.hanling.me on hanling.im)
+            # syncs into its own real zone instead of creating bogus mx.hanling.me.<other_domain> records!
+            rec_targets: list[tuple[dict[str, Any], Optional[dict[str, Any]]]] = []
+            involved_zone_ids: dict[str, str] = {}
+            for rec in records:
+                rz = cf.match_zone(zones, rec["fqdn"])
+                rec_targets.append((rec, rz))
+                if rz:
+                    involved_zone_ids[rz["id"]] = rz["name"]
+
+            # Pre-fetch existing DNS records once per involved zone (concurrently)
+            z_ids = list(involved_zone_ids.keys())
+            z_recs_lists = await asyncio.gather(*(cf.list_dns_records(zid) for zid in z_ids))
+            existing_by_zone = dict(zip(z_ids, z_recs_lists))
+
+            async def _sync_one(rec: dict[str, Any], rz: Optional[dict[str, Any]]) -> dict[str, Any]:
+                if not rz:
+                    return {"key": rec["key"], "fqdn": rec["fqdn"], "type": rec["type"], "action": "skipped_other_zone"}
+                res = await cf.upsert_dns_record(
+                    zone_id=rz["id"],
+                    rtype=rec["type"],
+                    fqdn=rec["fqdn"],
+                    content=rec["content"],
+                    priority=rec["priority"],
+                    proxied=rec["proxied"],
+                    match_prefix=rec["match_prefix"],
+                    existing_zone_records=existing_by_zone.get(rz["id"]),
+                )
+                return {"key": rec["key"], "fqdn": rec["fqdn"], "type": rec["type"], "zone": rz["name"], "action": res["action"]}
+
+            sync_results = list(await asyncio.gather(*(_sync_one(rec, rz) for rec, rz in rec_targets)))
 
         checked = await cfdns.verify_dns_records(records, public_ip=pub_ip)
         return {

@@ -44,6 +44,19 @@ class StalwartClient:
         self.admin_user = admin_user
         self.admin_pass = admin_pass
         self._mgmt_account_id: Optional[str] = None
+        self._http: Optional[httpx.AsyncClient] = None
+        self._http_loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def _get_http(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if self._http is None or self._http.is_closed or self._http_loop is not loop:
+            self._http = httpx.AsyncClient(
+                timeout=30.0,
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=60.0),
+            )
+            self._http_loop = loop
+        return self._http
 
     def _to_internal_url(self, raw_url: str) -> str:
         p = urlparse(raw_url)
@@ -52,11 +65,10 @@ class StalwartClient:
 
     async def get_session(self, username: str, password: str) -> dict[str, Any]:
         headers = _basic_header(username, password)
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            r = await client.get(f"{self.base_url}/jmap/session", headers=headers)
-            if r.status_code >= 400:
-                raise StalwartError(f"Stalwart session error ({r.status_code}): {r.text[:300]}")
-            return r.json()
+        r = await self._get_http().get(f"{self.base_url}/jmap/session", headers=headers)
+        if r.status_code >= 400:
+            raise StalwartError(f"Stalwart session error ({r.status_code}): {r.text[:300]}")
+        return r.json()
 
     async def get_mgmt_account_id(self) -> str:
         if self._mgmt_account_id:
@@ -78,15 +90,14 @@ class StalwartClient:
         pwd = password or self.admin_pass
         headers = _basic_header(user, pwd)
         payload = {"using": using, "methodCalls": method_calls}
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            r = await client.post(f"{self.base_url}/jmap/", headers=headers, json=payload)
-            if r.status_code >= 400:
-                raise StalwartError(f"Stalwart JMAP HTTP {r.status_code}: {r.text[:400]}")
-            data = r.json()
-            for resp in data.get("methodResponses", []):
-                if resp[0] == "error":
-                    raise StalwartError(f"JMAP method error: {resp[1]}")
-            return data
+        r = await self._get_http().post(f"{self.base_url}/jmap/", headers=headers, json=payload)
+        if r.status_code >= 400:
+            raise StalwartError(f"Stalwart JMAP HTTP {r.status_code}: {r.text[:400]}")
+        data = r.json()
+        for resp in data.get("methodResponses", []):
+            if resp[0] == "error":
+                raise StalwartError(f"JMAP method error: {resp[1]}")
+        return data
 
     async def is_bootstrapped(self) -> bool:
         """Return True if Stalwart has completed bootstrap and is serving normal config."""
@@ -126,16 +137,25 @@ class StalwartClient:
         )
         resp = res["methodResponses"][0][1]
         if resp.get("notUpdated"):
+            nu_str = str(resp["notUpdated"])
+            if "primaryKeyViolation" in nu_str and "defaultDomain" in nu_str:
+                raise StalwartError(
+                    "Stalwart 已写入初始化数据但尚未退出恢复监听模式，请在服务器执行 `docker restart wildmail-stalwart` 后重试添加域名"
+                )
             raise StalwartError(f"Stalwart bootstrap failed: {resp['notUpdated']}")
         self._mgmt_account_id = None
         # Give Stalwart a moment to switch from bootstrap mode to full listeners
-        for _ in range(15):
+        for _ in range(20):
             await asyncio.sleep(1.0)
             try:
                 if await self.is_bootstrapped():
                     break
             except Exception:
                 pass
+        if not await self.is_bootstrapped():
+            raise StalwartError(
+                "Stalwart 初始化配置已写入，但内核仍在引导监听模式（v1.2.1 特性），请执行 `docker restart wildmail-stalwart` 后再次点击创建即可接管"
+            )
         return resp
 
     async def ensure_internal_smtp_listener(self) -> None:

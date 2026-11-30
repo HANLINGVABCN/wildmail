@@ -3501,14 +3501,16 @@ async function renderDomainsList() {
   }).join('');
 }
 
-async function openDomainDetail(domain, subtab='rules', fromRouter=false) {
+async function openDomainDetail(domain, subtab='rules', fromRouter=false, forceRefresh=false) {
   const superAdm = isSuperAdmin();
   const safeSub = superAdm ? subtab : 'accounts';
   if (!fromRouter) {
     navigateHash(`#/domains/${encodeURIComponent(domain)}/${safeSub}`);
     return;
   }
-  await refreshCoreData();
+  if (forceRefresh || !S.domains.length || !S.domains.some(x => x.domain === domain)) {
+    await refreshCoreData();
+  }
   const d = S.domains.find(x => x.domain === domain);
   if (!d) { navigateHash('#/domains'); return; }
   S.selectedDomain = domain;
@@ -3562,7 +3564,7 @@ async function saveCurrentDomainRules() {
   const dom = S.selectedDomain; if (!dom) return;
   const btn = document.getElementById('btn-save-dom-rules'); btn.disabled = true; btn.textContent = '保存中...';
   try {
-    await api(`/api/domains/${encodeURIComponent(dom)}`, {
+    const r = await api(`/api/domains/${encodeURIComponent(dom)}`, {
       method: 'PATCH',
       body: JSON.stringify({
         mail_hostname: document.getElementById('dd-host').value.trim(),
@@ -3572,8 +3574,12 @@ async function saveCurrentDomainRules() {
         wildcard_send_enabled: document.getElementById('dd-wsend').checked,
       }),
     });
+    if (r && r.domain) {
+      const idx = S.domains.findIndex(x => x.domain === dom);
+      if (idx >= 0) S.domains[idx] = r.domain;
+    }
     toast('收发规则已保存生效');
-    await openDomainDetail(dom, 'rules', true);
+    await openDomainDetail(dom, 'rules', true, false);
   } catch (e) { toast(e.message, 'err'); }
   finally { btn.disabled = false; btn.textContent = '💾 保存规则并立即生效'; }
 }
