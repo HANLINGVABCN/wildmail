@@ -99,6 +99,29 @@ class StalwartClient:
                 raise StalwartError(f"JMAP method error: {resp[1]}")
         return data
 
+    async def run_action(self, action_type: str) -> dict[str, Any]:
+        """Execute a Stalwart management action via x:Action/set (e.g. ReloadSettings, ReloadBlockedIps)."""
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call(
+            [["x:Action/set", {"accountId": acct, "create": {"a0": {"@type": action_type}}}, "act0"]]
+        )
+        body = res["methodResponses"][0][1]
+        if body.get("notCreated"):
+            raise StalwartError(f"Stalwart action {action_type} failed: {body['notCreated']}")
+        return body.get("created", {}).get("a0", {})
+
+    async def reload_settings(self) -> dict[str, Any]:
+        """Hot-reload Stalwart MTA/server settings into memory without restarting the container."""
+        return await self.run_action("ReloadSettings")
+
+    async def reload_blocked_ips(self) -> dict[str, Any]:
+        """Hot-reload Stalwart x:BlockedIp mail-port blocklist into memory."""
+        return await self.run_action("ReloadBlockedIps")
+
+    async def reload_tls_certificates(self) -> dict[str, Any]:
+        """Hot-reload Stalwart TLS certificates."""
+        return await self.run_action("ReloadTlsCertificates")
+
     async def is_bootstrapped(self) -> bool:
         """Return True if Stalwart has completed bootstrap and is serving normal config."""
         try:
@@ -200,6 +223,10 @@ class StalwartClient:
             await self.jmap_call(
                 [["x:NetworkListener/set", {"accountId": acct, "create": to_create}, "l1"]]
             )
+            try:
+                await self.reload_settings()
+            except Exception:
+                pass
 
     async def list_domains(self) -> list[dict[str, Any]]:
         acct = await self.get_mgmt_account_id()
@@ -446,6 +473,10 @@ class StalwartClient:
         dbody = dres["methodResponses"][0][1]
         if dbody.get("notUpdated"):
             raise StalwartError(f"绑定域名自动证书失败: {dbody['notUpdated']}")
+        try:
+            await self.reload_settings()
+        except Exception:
+            pass
         return {
             "ok": True,
             "acme_provider_id": acme_id,
@@ -754,7 +785,14 @@ class StalwartClient:
         for name, body, call_id in res["methodResponses"]:
             if body.get("notUpdated"):
                 errors[name] = body["notUpdated"]
-        return {"ok": len(errors) == 0, "errors": errors}
+        reloaded = False
+        if not errors:
+            try:
+                await self.reload_settings()
+                reloaded = True
+            except Exception as e:
+                errors["ReloadSettings"] = str(e)
+        return {"ok": len(errors) == 0, "errors": errors, "reloaded": reloaded}
 
     async def set_user_forwarding(
         self,
@@ -1343,7 +1381,8 @@ class StalwartClient:
         if not all_rcpts:
             raise StalwartError("至少需要一个有效收件人地址")
 
-        # Send via internal Stalwart submission port 587 (fallback to 465 / 25)
+        # Send via internal Stalwart submission ports (prefer 465 implicit TLS, which is bound by default,
+        # then 587 STARTTLS / plain; NEVER fall back to unauthenticated port 25 or mask real SMTP rejections).
         tls_ctx = ssl.create_default_context()
         tls_ctx.check_hostname = False
         tls_ctx.verify_mode = ssl.CERT_NONE
@@ -1351,27 +1390,36 @@ class StalwartClient:
         last_err: Optional[Exception] = None
         sent_via = ""
         for port, use_tls, start_tls in [
+            (465, True, False),
             (587, False, True),
             (587, False, False),
-            (465, True, False),
-            (25, False, False),
         ]:
+            smtp = aiosmtplib.SMTP(
+                hostname=STALWART_SMTP_HOST,
+                port=port,
+                local_hostname=from_domain,
+                use_tls=use_tls,
+                start_tls=start_tls,
+                tls_context=tls_ctx,
+                timeout=20,
+            )
             try:
-                smtp = aiosmtplib.SMTP(
-                    hostname=STALWART_SMTP_HOST,
-                    port=port,
-                    local_hostname=from_domain,
-                    use_tls=use_tls,
-                    start_tls=start_tls,
-                    tls_context=tls_ctx,
-                    timeout=20,
-                )
                 await smtp.connect()
                 await smtp.login(auth_user, auth_password)
                 await smtp.sendmail(pure_from, all_rcpts, raw_bytes)
                 await smtp.quit()
                 sent_via = f"{STALWART_SMTP_HOST}:{port}"
                 last_err = None
+                break
+            except aiosmtplib.SMTPResponseException as e:
+                # Server explicitly responded with an SMTP rejection (e.g. 535 auth failed,
+                # 501 5.5.4 sender not allowed, 550 rcpt rejected). Surface it directly without
+                # masking it via another port fallback.
+                last_err = e
+                try:
+                    smtp.close()
+                except Exception:
+                    pass
                 break
             except Exception as e:
                 last_err = e
@@ -1394,32 +1442,31 @@ class StalwartClient:
                 upload_url = self._to_internal_url(sess["uploadUrl"].replace("{accountId}", acct))
                 headers = _basic_header(auth_user, auth_password)
                 headers["Content-Type"] = "message/rfc822"
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    ur = await client.post(upload_url, headers=headers, content=raw_bytes)
-                    if ur.status_code < 400:
-                        blob_id = ur.json()["blobId"]
-                        await self.jmap_call(
+                ur = await self._get_http().post(upload_url, headers=headers, content=raw_bytes)
+                if ur.status_code < 400:
+                    blob_id = ur.json()["blobId"]
+                    await self.jmap_call(
+                        [
                             [
-                                [
-                                    "Email/import",
-                                    {
-                                        "accountId": acct,
-                                        "emails": {
-                                            "sent0": {
-                                                "blobId": blob_id,
-                                                "mailboxIds": {sent_mb["id"]: True},
-                                                "keywords": {"$seen": True},
-                                            }
-                                        },
+                                "Email/import",
+                                {
+                                    "accountId": acct,
+                                    "emails": {
+                                        "sent0": {
+                                            "blobId": blob_id,
+                                            "mailboxIds": {sent_mb["id"]: True},
+                                            "keywords": {"$seen": True},
+                                        }
                                     },
-                                    "imp0",
-                                ]
-                            ],
-                            using=USING_MAIL,
-                            username=auth_user,
-                            password=auth_password,
-                        )
-                        archived = True
+                                },
+                                "imp0",
+                            ]
+                        ],
+                        using=USING_MAIL,
+                        username=auth_user,
+                        password=auth_password,
+                    )
+                    archived = True
         except Exception:
             archived = False
 
@@ -1460,7 +1507,13 @@ class StalwartClient:
             ]
         )
         created = res["methodResponses"][0][1].get("created") or {}
-        return "b0" in created
+        if "b0" in created:
+            try:
+                await self.reload_blocked_ips()
+            except Exception:
+                pass
+            return True
+        return False
 
     async def unblock_ip(self, address: str) -> int:
         """Remove matching IP/CIDR entry from Stalwart x:BlockedIp."""
@@ -1474,6 +1527,11 @@ class StalwartClient:
         acct = await self.get_mgmt_account_id()
         res = await self.jmap_call([["x:BlockedIp/set", {"accountId": acct, "destroy": ids}, "bip2"]])
         destroyed = res["methodResponses"][0][1].get("destroyed") or []
+        if destroyed:
+            try:
+                await self.reload_blocked_ips()
+            except Exception:
+                pass
         return len(destroyed)
 
     async def push_blocked_ips_batch(self, addresses: list[str]) -> int:
@@ -1490,4 +1548,9 @@ class StalwartClient:
         create_map = {f"b{i}": {"address": a, "reason": "manual"} for i, a in enumerate(to_add[:200])}
         res = await self.jmap_call([["x:BlockedIp/set", {"accountId": acct, "create": create_map}, "bip3"]])
         created = res["methodResponses"][0][1].get("created") or {}
+        if created:
+            try:
+                await self.reload_blocked_ips()
+            except Exception:
+                pass
         return len(created)
