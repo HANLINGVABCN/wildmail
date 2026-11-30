@@ -1292,32 +1292,30 @@
           <a class="subtab" data-igsub="logs" href="javascript:void(0)" onclick="switchIpGuardSubtab('logs')">📜 访问与安全日志</a>
         </div>
 
-        <!-- Subtab 1: Bans (Scrollable Table) -->
+        <!-- Subtab 1: Bans (Filter Bar + Scrollable Table) -->
         <div id="igsub-bans">
-          <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:flex-end;">
-            <label class="field" style="margin:0;min-width:180px;flex:1;">
-              <span>手动封禁 IP / CIDR 网段</span>
-              <input id="ig-ban-ip" placeholder="例如 1.2.3.4 或 1.2.3.0/24" />
-            </label>
-            <label class="field" style="margin:0;min-width:125px;">
-              <span>封禁时长</span>
-              <select id="ig-ban-dur" onchange="document.getElementById('ig-ban-custom-min').classList.toggle('hidden', this.value!=='custom')">
-                <option value="30">30 分钟</option>
-                <option value="60">1 小时</option>
-                <option value="1440">24 小时</option>
-                <option value="10080">7 天</option>
-                <option value="0" selected>永久封禁</option>
-                <option value="custom">自定义分钟...</option>
-              </select>
-            </label>
-            <input id="ig-ban-custom-min" class="hidden" type="number" min="0" max="525600" placeholder="分钟数(0=永久)" style="width:130px;" />
-            <label class="field" style="margin:0;min-width:160px;flex:1;">
-              <span>封禁原因（可选）</span>
-              <input id="ig-ban-reason" placeholder="例如 恶意爆破 / 扫描" />
-            </label>
-            <button class="btn-danger btn-sm" onclick="doManualBanIp()">🚫 立即封禁</button>
-            <button class="btn-sm" onclick="doClearExpiredBans()">🧹 清已过期</button>
-            <button class="btn-sm" onclick="doClearAutoBans()">🧹 清自动封禁</button>
+          <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
+            <input id="ig-ban-flt-q" placeholder="搜索 IP / 网段 / 原因" style="flex:1;min-width:160px;max-width:240px;" oninput="renderIpGuardBans()" />
+            <select id="ig-ban-flt-status" style="width:auto;min-width:105px;" onchange="renderIpGuardBans()">
+              <option value="">全部状态</option>
+              <option value="active">生效中</option>
+              <option value="expired">已过期</option>
+            </select>
+            <select id="ig-ban-flt-source" style="width:auto;min-width:105px;" onchange="renderIpGuardBans()">
+              <option value="">全部来源</option>
+              <option value="manual">手动封禁</option>
+              <option value="auto">自动封禁</option>
+            </select>
+            <select id="ig-ban-flt-dur" style="width:auto;min-width:105px;" onchange="renderIpGuardBans()">
+              <option value="">全部时长</option>
+              <option value="permanent">永久封禁</option>
+              <option value="temporary">限时封禁</option>
+            </select>
+            <div class="row-inline" style="gap:6px;margin-left:auto;">
+              <button class="btn-danger btn-sm" onclick="openManualBanModal()">➕ 手动封禁</button>
+              <button class="btn-sm" onclick="doClearExpiredBans()">🧹 清已过期</button>
+              <button class="btn-sm" onclick="doClearAutoBans()">🧹 清自动封禁</button>
+            </div>
           </div>
           <div class="scroll-table tall">
             <table>
@@ -1794,6 +1792,46 @@
     <div class="row-inline" style="justify-content:flex-end;">
       <button onclick="closeModal('sig-modal')">取消</button>
       <button class="btn-primary" id="btn-save-sig-modal" onclick="saveSignatureFromModal()">💾 保存签名</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: MANUAL BAN IP -->
+<div id="manual-ban-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('manual-ban-modal')">
+  <div class="modal modal-sm" style="max-width:440px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <h3 style="margin:0;">🚫 手动封禁 IP / CIDR 网段</h3>
+      <button class="btn-sm" onclick="closeModal('manual-ban-modal')">✕</button>
+    </div>
+    <div class="field" style="margin-bottom:13px;">
+      <span style="display:block;font-size:12.5px;font-weight:600;color:#334155;margin-bottom:6px;">IP 地址或 CIDR 网段</span>
+      <input id="ig-ban-ip" placeholder="例如 1.2.3.4 或 1.2.3.0/24" onkeydown="if(event.key==='Enter')doManualBanIp()" />
+    </div>
+    <div class="field" style="margin-bottom:13px;">
+      <span style="display:block;font-size:12.5px;font-weight:600;color:#334155;margin-bottom:6px;">封禁时长</span>
+      <select id="ig-ban-dur" onchange="document.getElementById('ig-ban-custom-min-wrap').classList.toggle('hidden', this.value!=='custom')">
+        <option value="0" selected>永久封禁</option>
+        <option value="10">10 分钟</option>
+        <option value="30">30 分钟</option>
+        <option value="60">1 小时</option>
+        <option value="360">6 小时</option>
+        <option value="1440">24 小时</option>
+        <option value="10080">7 天</option>
+        <option value="43200">30 天</option>
+        <option value="custom">自定义分钟...</option>
+      </select>
+    </div>
+    <div id="ig-ban-custom-min-wrap" class="field hidden" style="margin-bottom:13px;">
+      <span style="display:block;font-size:12.5px;font-weight:600;color:#334155;margin-bottom:6px;">自定义分钟数（填 0 表示永久）</span>
+      <input id="ig-ban-custom-min" type="number" min="0" max="525600" placeholder="例如 120" />
+    </div>
+    <div class="field" style="margin-bottom:16px;">
+      <span style="display:block;font-size:12.5px;font-weight:600;color:#334155;margin-bottom:6px;">封禁原因（可选）</span>
+      <input id="ig-ban-reason" placeholder="例如 恶意爆破 / 扫描" onkeydown="if(event.key==='Enter')doManualBanIp()" />
+    </div>
+    <div class="row-inline" style="justify-content:flex-end;">
+      <button onclick="closeModal('manual-ban-modal')">取消</button>
+      <button class="btn-danger" onclick="doManualBanIp()">🚫 立即封禁</button>
     </div>
   </div>
 </div>
@@ -4047,21 +4085,9 @@ async function loadIpGuard() {
       <span class="badge ${(st.blocked_24h||0) ? 'badge-err' : ''}">🛡️ 24h 拦截/封禁：${st.blocked_24h || 0}</span>
     `;
 
-    // Bans table (active + expired history)
-    const bans = r.bans || [];
-    document.getElementById('ig-bans-tbody').innerHTML = bans.length
-      ? bans.map(b => `<tr style="${b.is_active === false ? 'opacity:.6;' : ''}">
-          <td style="white-space:nowrap;"><a href="javascript:void(0)" onclick="filterLogsByIp('${esc(b.ip)}')" style="color:var(--primary);text-decoration:none;" title="查看该 IP 访问日志"><code>${esc(b.ip)}</code></a></td>
-          <td style="white-space:nowrap;"><span class="badge ${b.source==='auto'?'badge-warn':'badge-err'}">${b.source==='auto'?'自动':'手动'}</span></td>
-          <td style="font-size:12px;">${esc(b.reason || b.rule_name || '-')}</td>
-          <td style="white-space:nowrap;">${Number(b.hit_count || 0)}</td>
-          <td style="white-space:nowrap;font-size:12px;">${fmtRemaining(b.remaining_sec, b.is_active)}</td>
-          <td style="text-align:right;white-space:nowrap;">
-            <button class="btn-sm" onclick="filterLogsByIp('${esc(b.ip)}')">查日志</button>
-            <button class="btn-sm" onclick="doUnbanIp('${esc(b.ip)}')">${b.is_active === false ? '删除' : '解封'}</button>
-          </td>
-        </tr>`).join('')
-      : '<tr><td colspan="6" class="muted">当前没有封禁记录</td></tr>';
+    // Bans table (active + expired history, client-side real-time filter)
+    S.igBans = r.bans || [];
+    renderIpGuardBans();
 
     // Whitelist table
     const wl = r.whitelist || [];
@@ -4190,6 +4216,63 @@ async function resetIpGuardRules() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+function renderIpGuardBans() {
+  const allBans = S.igBans || [];
+  const q = (document.getElementById('ig-ban-flt-q')?.value || '').trim().toLowerCase();
+  const stFlt = (document.getElementById('ig-ban-flt-status')?.value || '').trim();
+  const srcFlt = (document.getElementById('ig-ban-flt-source')?.value || '').trim();
+  const durFlt = (document.getElementById('ig-ban-flt-dur')?.value || '').trim();
+
+  const list = allBans.filter(b => {
+    const isAct = b.is_active !== false;
+    if (stFlt === 'active' && !isAct) return false;
+    if (stFlt === 'expired' && isAct) return false;
+    if (srcFlt && (b.source || 'manual') !== srcFlt) return false;
+    const isPerm = Number(b.expires_at || 0) === 0 || Number(b.remaining_sec) < 0;
+    if (durFlt === 'permanent' && !isPerm) return false;
+    if (durFlt === 'temporary' && isPerm) return false;
+    if (q) {
+      const hay = `${b.ip || ''} ${b.reason || ''} ${b.rule_name || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const tb = document.getElementById('ig-bans-tbody');
+  if (!tb) return;
+  if (!list.length) {
+    const msg = allBans.length ? '暂无符合当前筛选条件的封禁记录' : '当前没有封禁记录';
+    tb.innerHTML = `<tr><td colspan="6" class="muted">${msg}</td></tr>`;
+    return;
+  }
+  tb.innerHTML = list.map(b => `<tr style="${b.is_active === false ? 'opacity:.6;' : ''}">
+      <td style="white-space:nowrap;"><a href="javascript:void(0)" onclick="filterLogsByIp('${esc(b.ip)}')" style="color:var(--primary);text-decoration:none;" title="查看该 IP 访问日志"><code>${esc(b.ip)}</code></a></td>
+      <td style="white-space:nowrap;"><span class="badge ${b.source==='auto'?'badge-warn':'badge-err'}">${b.source==='auto'?'自动':'手动'}</span></td>
+      <td style="font-size:12px;">${esc(b.reason || b.rule_name || '-')}</td>
+      <td style="white-space:nowrap;">${Number(b.hit_count || 0)}</td>
+      <td style="white-space:nowrap;font-size:12px;">${fmtRemaining(b.remaining_sec, b.is_active)}</td>
+      <td style="text-align:right;white-space:nowrap;">
+        <button class="btn-sm" onclick="filterLogsByIp('${esc(b.ip)}')">查日志</button>
+        <button class="btn-sm" onclick="doUnbanIp('${esc(b.ip)}')">${b.is_active === false ? '删除' : '解封'}</button>
+      </td>
+    </tr>`).join('');
+}
+
+function openManualBanModal() {
+  const ipEl = document.getElementById('ig-ban-ip');
+  const durEl = document.getElementById('ig-ban-dur');
+  const custWrap = document.getElementById('ig-ban-custom-min-wrap');
+  const custEl = document.getElementById('ig-ban-custom-min');
+  const rsnEl = document.getElementById('ig-ban-reason');
+  if (ipEl) ipEl.value = '';
+  if (durEl) durEl.value = '0';
+  if (custWrap) custWrap.classList.add('hidden');
+  if (custEl) custEl.value = '';
+  if (rsnEl) rsnEl.value = '';
+  document.getElementById('manual-ban-modal').classList.remove('hidden');
+  if (ipEl) setTimeout(() => ipEl.focus(), 30);
+}
+
 async function doManualBanIp() {
   const ip = document.getElementById('ig-ban-ip').value.trim();
   if (!ip) return toast('请输入要封禁的 IP 或 CIDR 网段', 'err');
@@ -4199,8 +4282,7 @@ async function doManualBanIp() {
   try {
     await api('/api/security/ip-guard/bans', { method: 'POST', body: JSON.stringify({ ip, ban_minutes: mins, reason }) });
     toast(mins === 0 ? `已永久封禁 ${ip}` : `已封禁 ${ip}`);
-    document.getElementById('ig-ban-ip').value = '';
-    document.getElementById('ig-ban-reason').value = '';
+    closeModal('manual-ban-modal');
     loadIpGuard();
   } catch (e) { toast(e.message, 'err'); }
 }
