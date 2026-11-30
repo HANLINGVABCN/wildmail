@@ -125,10 +125,14 @@ class CloudflareClient:
                 target_rec = rec
                 break
 
+        final_content = content
+        if target_rec and match_prefix == "v=DMARC1":
+            final_content = merge_dmarc_record(target_rec.get("content") or "", content)
+
         payload: dict[str, Any] = {
             "type": rtype,
             "name": fqdn,
-            "content": content,
+            "content": final_content,
             "ttl": 300,
         }
         if priority is not None:
@@ -137,7 +141,7 @@ class CloudflareClient:
             payload["proxied"] = proxied
 
         if target_rec:
-            same_content = (target_rec.get("content") or "").strip('"') == content.strip('"')
+            same_content = (target_rec.get("content") or "").strip('"') == final_content.strip('"')
             same_prio = (priority is None) or (target_rec.get("priority") == priority)
             same_prox = (proxied is None or rtype not in ("A", "AAAA", "CNAME")) or (bool(target_rec.get("proxied")) == bool(proxied))
             if same_content and same_prio and same_prox:
@@ -147,6 +151,64 @@ class CloudflareClient:
         else:
             res = await self._req("POST", f"/zones/{zone_id}/dns_records", json=payload)
             return {"action": "created", "record": res["result"]}
+
+
+def merge_dmarc_record(existing_txt: str, desired_txt: str) -> str:
+    """Merge an existing DMARC record with WildMail's desired DMARC template, preserving Cloudflare DMARC Management / custom rua URIs and custom policy tags."""
+    ex = (existing_txt or "").strip().strip('"')
+    ds = (desired_txt or "").strip().strip('"')
+    if not ex or not ex.lower().startswith("v=dmarc1"):
+        return ds
+
+    def _parse_tags(txt: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for part in txt.split(";"):
+            p = part.strip()
+            if not p or "=" not in p:
+                continue
+            k, v = p.split("=", 1)
+            out.append((k.strip().lower(), v.strip()))
+        return out
+
+    ex_tags = _parse_tags(ex)
+    ds_tags = _parse_tags(ds)
+    ex_map = {k: v for k, v in ex_tags}
+    ds_map = {k: v for k, v in ds_tags}
+
+    # Merge rua URIs (preserving existing third-party / Cloudflare dmarc-reports URIs first, then desired)
+    rua_list: list[str] = []
+    seen_rua: set[str] = set()
+    for src in (ex_map.get("rua", ""), ds_map.get("rua", "")):
+        for uri in src.split(","):
+            u = uri.strip()
+            if u and u.lower() not in seen_rua:
+                seen_rua.add(u.lower())
+                rua_list.append(u)
+
+    # Start from existing tags (preserving custom p/sp/ruf/fo/pct/ri) while ensuring relaxed adkim/aspf for wildcard subdomains
+    merged_keys: list[str] = []
+    merged_map: dict[str, str] = {}
+    for k, v in ex_tags:
+        if k == "adkim" and v.lower() == "s":
+            v = "r"
+        if k not in merged_map:
+            merged_keys.append(k)
+        merged_map[k] = v
+
+    for k, v in ds_tags:
+        if k not in merged_map:
+            merged_keys.append(k)
+            merged_map[k] = v
+
+    if rua_list:
+        if "rua" not in merged_map:
+            merged_keys.append("rua")
+        merged_map["rua"] = ",".join(rua_list)
+
+    # Ensure v=DMARC1 is always first
+    ordered = ["v"] + [k for k in merged_keys if k != "v"]
+    merged_map["v"] = "DMARC1"
+    return "; ".join(f"{k}={merged_map[k]}" for k in ordered)
 
 
 def build_expected_dns_records(
@@ -323,57 +385,89 @@ async def _verify_single_record(rec: dict[str, Any], public_ip: str = "") -> dic
     actual_list = await asyncio.to_thread(_query_dns_sync, probe_fqdn, rtype)
 
     ok = False
+    diff_ok = False
     hint = ""
     expected = rec["content"]
+    actual_display = ""
+
+    def _norm_ws(s: str) -> str:
+        return re.sub(r"\s+", " ", (s or "").strip().strip('"')).lower()
 
     if rtype == "A":
         ok = expected in actual_list
+        actual_display = ", ".join(actual_list)
         if not actual_list:
             hint = "未查到 A 记录，请添加并确保为仅 DNS（灰云）"
         elif not ok:
-            joined_a = ", ".join(actual_list)
-            hint = f"当前解析为 {joined_a}（若为 104.x/172.67.x 请关闭 Cloudflare 代理）"
+            hint = f"当前解析为 {actual_display}（若为 104.x/172.67.x 请关闭 Cloudflare 代理）"
+        elif len(actual_list) > 1:
+            diff_ok = True
+            hint = "已包含本机 IP，但同时存在多条 A 记录（不冲突）"
     elif rtype == "MX":
         hosts = [a.split()[-1].lower() for a in actual_list]
         ok = expected.lower() in hosts
+        actual_display = ", ".join(actual_list)
         if not actual_list:
             hint = "未查到 MX 记录（泛子域记录名称需填写 * 或 *.子域）"
         elif not ok:
-            joined_mx = ", ".join(actual_list)
-            hint = f"当前 MX 指向 {joined_mx}，期望指向 {expected}"
+            hint = f"当前 MX 指向 {actual_display}，期望指向 {expected}"
+        else:
+            exp_full = f"{rec.get('priority', 10)} {expected}".lower()
+            if len(actual_list) > 1 or actual_list[0].lower() != exp_full:
+                diff_ok = True
+                hint = "MX 目标已匹配且可正常收信，但优先级或附加 MX 与默认模板略有不同（不冲突）"
     elif rtype == "TXT":
         key = rec["key"]
         if key.startswith("spf"):
             spf_recs = [a for a in actual_list if a.lower().startswith("v=spf1")]
             if spf_recs:
+                actual_display = "\n".join(spf_recs)
                 joined = " ".join(spf_recs)
                 ok = (not public_ip) or (f"ip4:{public_ip}" in joined) or ("mx" in joined)
                 if not ok:
                     hint = f"SPF 未包含服务器 IP（ip4:{public_ip}）"
+                elif len(spf_recs) != 1 or _norm_ws(spf_recs[0]) != _norm_ws(expected):
+                    diff_ok = True
+                    hint = "SPF 已包含发信授权且可正常使用，但包含自定义参数或与默认模板略有差异（不冲突）"
             else:
                 hint = "未查到 SPF TXT 记录"
         elif key.startswith("dkim"):
             m_exp = re.search(r"p=([A-Za-z0-9+/=]+)", expected)
             exp_p = m_exp.group(1) if m_exp else ""
-            ok = any(exp_p and exp_p in a.replace(" ", "") for a in actual_list)
+            matched_dkims = [a for a in actual_list if exp_p and exp_p in a.replace(" ", "")]
+            ok = len(matched_dkims) > 0
+            actual_display = "\n".join(matched_dkims or actual_list)
             if not actual_list:
                 hint = "未查到 DKIM 公钥 TXT 记录"
             elif not ok:
                 hint = "查到的 DKIM 公钥与当前引擎不一致，请同步或重新复制"
+            elif _norm_ws(matched_dkims[0]) != _norm_ws(expected):
+                diff_ok = True
+                hint = "DKIM 公钥完全匹配，但附加标签与默认模板略有差异（不冲突）"
         elif key == "dmarc":
             dmarc_recs = [a for a in actual_list if a.lower().startswith("v=dmarc1")]
             ok = len(dmarc_recs) > 0
             if not ok:
                 hint = "未查到 DMARC TXT 记录"
-            elif "adkim=s" in dmarc_recs[0].lower():
-                ok = False
-                hint = "DMARC 中 adkim=s 为严格模式，会阻断泛子域主域签名，请改为 adkim=r"
+            else:
+                actual_display = dmarc_recs[0]
+                if "adkim=s" in dmarc_recs[0].lower():
+                    ok = False
+                    hint = "DMARC 中 adkim=s 为严格模式，会阻断泛子域主域签名，请改为 adkim=r"
+                elif _norm_ws(dmarc_recs[0]) != _norm_ws(expected):
+                    diff_ok = True
+                    if "dmarc-reports.cloudflare.net" in dmarc_recs[0].lower():
+                        hint = "DMARC 策略有效且已接入 Cloudflare DMARC 管理报告（与默认模板不同但不冲突，一键同步时会自动保留）"
+                    else:
+                        hint = "DMARC 策略有效但包含自定义参数/报告地址（与默认模板不同但不冲突，一键同步时会自动合并保留）"
 
     return {
         **rec,
         "probe_fqdn": probe_fqdn,
         "actual": actual_list,
+        "actual_display": actual_display,
         "ok": ok,
+        "diff_ok": diff_ok,
         "hint": hint or ("配置正确" if ok else "尚未生效或配置有误"),
     }
 

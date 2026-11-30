@@ -289,6 +289,7 @@
   }
   .dns-card:hover { box-shadow: 0 3px 12px rgba(15, 23, 42, 0.05); }
   .dns-card.ok { border-left: 4px solid var(--success); }
+  .dns-card.warn { border-left: 4px solid var(--warn); border-color: #fde68a; }
   .dns-card.err { border-left: 4px solid var(--danger); border-color: #fecaca; }
   .dns-card-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -312,6 +313,13 @@
   .dns-kv-val {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px;
     color: var(--text); word-break: break-all; line-height: 1.5; flex: 1; min-width: 0;
+  }
+  .dns-warn-bar {
+    padding: 10px 14px; background: var(--warn-soft); border-top: 1px solid #fde68a;
+    color: #92400e; font-size: 12.5px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .dns-warn-bar .dns-kv-box {
+    background: rgba(255, 255, 255, 0.85); border-color: #fcd34d;
   }
   .dns-err-bar {
     padding: 8px 14px; background: var(--danger-soft); border-top: 1px solid #fecaca;
@@ -3590,15 +3598,20 @@ function renderCurrentDNSTable(records, verified=false) {
   const summary = document.getElementById('dd-dns-summary');
   const sub = document.getElementById('dd-dns-sub');
   const okCount = records.filter(r => r.ok).length;
+  const diffCount = records.filter(r => r.ok && r.diff_ok).length;
   const allOk = verified && records.length > 0 && okCount === records.length;
 
   banner.className = 'dns-banner' + (verified ? (allOk ? ' all-ok' : ' has-err') : '');
   if (verified) {
     summary.textContent = allOk
-      ? `✅ 全部 ${records.length} 条 DNS 记录均已生效`
+      ? (diffCount > 0
+          ? `✅ 全部 ${records.length} 条 DNS 记录均已生效（其中 ${diffCount} 条含兼容差异，已标黄显示完整线上值）`
+          : `✅ 全部 ${records.length} 条 DNS 记录均已生效`)
       : `⚠️ 已生效 ${okCount} / ${records.length} 条，还有 ${records.length - okCount} 条待修正`;
     sub.textContent = allOk
-      ? '收信、泛子域、SPF、双 DKIM 与 DMARC 均配置正确，可正常收发邮件。'
+      ? (diffCount > 0
+          ? '所有必要记录均已生效；标黄卡片代表线上值包含扩展配置（如 Cloudflare DMARC 报告或自定义策略），互不冲突。'
+          : '收信、泛子域、SPF、双 DKIM 与 DMARC 均配置正确，可正常收发邮件。')
       : '请检查下方标红的卡片，或直接点击「一键同步到 Cloudflare」自动补齐。';
   } else {
     summary.textContent = `共 ${records.length} 条必需 DNS 记录（含 RSA + Ed25519 双 DKIM）`;
@@ -3607,13 +3620,26 @@ function renderCurrentDNSTable(records, verified=false) {
 
   document.getElementById('dd-dns-cards').innerHTML = records.map(r => {
     const tCls = `dns-type-${r.type === 'A' ? 'A' : (r.type === 'MX' ? 'MX' : 'TXT')}`;
-    const cardCls = verified ? (r.ok ? 'ok' : 'err') : '';
+    const isWarn = verified && r.ok && Boolean(r.diff_ok);
+    const cardCls = verified ? (r.ok ? (isWarn ? 'warn' : 'ok') : 'err') : '';
     const statusBadge = verified
-      ? (r.ok ? '<span class="badge badge-ok">✅ 已生效</span>' : '<span class="badge badge-err">❌ 未生效</span>')
+      ? (r.ok
+          ? (isWarn ? '<span class="badge badge-warn">🟡 已生效 · 存在兼容差异</span>' : '<span class="badge badge-ok">✅ 已生效</span>')
+          : '<span class="badge badge-err">❌ 未生效</span>')
       : '<span class="badge badge-gray">未检测</span>';
     const prioHtml = (r.priority !== null && r.priority !== undefined)
       ? `<span class="badge badge-gray">优先级 ${r.priority}</span>` : '';
     const nameToFill = r.host_rel || r.fqdn;
+    const actualTxt = r.actual_display || (Array.isArray(r.actual) ? r.actual.join('\n') : '');
+    const warnHtml = isWarn
+      ? `<div class="dns-warn-bar">
+          <div><strong>🟡 兼容差异提示：</strong>${esc(r.hint || '当前线上记录与推荐模板略有不同，但不冲突')}</div>
+          ${actualTxt ? `<div class="dns-kv-box">
+            <div class="dns-kv-val" style="white-space:pre-wrap;">${esc(actualTxt)}</div>
+            <button class="btn-sm" onclick="copyText('${escJs(actualTxt)}')">复制线上值</button>
+          </div>` : ''}
+        </div>`
+      : '';
     return `<div class="dns-card ${cardCls}">
       <div class="dns-card-head">
         <div class="row-inline" style="gap:8px;">
@@ -3636,7 +3662,7 @@ function renderCurrentDNSTable(records, verified=false) {
         </div>
         <div>
           <div class="dns-kv-label">
-            <span>记录值 / 目标内容（完整内容）</span>
+            <span>推荐记录值 / 目标内容</span>
           </div>
           <div class="dns-kv-box">
             <div class="dns-kv-val">${esc(r.content)}</div>
@@ -3644,6 +3670,7 @@ function renderCurrentDNSTable(records, verified=false) {
           </div>
         </div>
       </div>
+      ${warnHtml}
       ${verified && !r.ok && r.hint ? `<div class="dns-err-bar">⚠️ 检测提示：${esc(r.hint)}</div>` : ''}
     </div>`;
   }).join('');
