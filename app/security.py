@@ -3,10 +3,18 @@ import re
 import threading
 import time
 from collections import defaultdict, deque
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import quote
 
 from fastapi import HTTPException, Request
+
+
+_client_ip_resolver: Optional[Callable[[Request], str]] = None
+
+
+def set_client_ip_resolver(fn: Callable[[Request], str]) -> None:
+    global _client_ip_resolver
+    _client_ip_resolver = fn
 
 
 def _is_trusted_proxy_ip(host: str) -> bool:
@@ -20,17 +28,13 @@ def _is_trusted_proxy_ip(host: str) -> bool:
 
 
 def get_client_ip(request: Request) -> str:
-    """Return real client IP; only trust X-Forwarded-For / X-Real-IP when peer is a local/private reverse proxy."""
+    """Return real client IP according to configured IP Guard trust mode (direct / proxy / cloudflare)."""
+    if _client_ip_resolver is not None:
+        try:
+            return _client_ip_resolver(request)
+        except Exception:
+            pass
     peer = request.client.host if request.client else ""
-    if _is_trusted_proxy_ip(peer):
-        xff = (request.headers.get("x-forwarded-for") or "").strip()
-        if xff:
-            first = xff.split(",")[0].strip()
-            if first:
-                return first[:64]
-        xri = (request.headers.get("x-real-ip") or "").strip()
-        if xri:
-            return xri[:64]
     return (peer or "unknown")[:64]
 
 

@@ -1,14 +1,18 @@
 import ipaddress
 import os
+import re
 import threading
 import time
 from collections import defaultdict, deque
 from typing import Any, Optional
 
 import db
+import security
 
 
 VALID_TRIGGERS = (
+    "probe_trap",
+    "ua_match",
     "auth_fail",
     "2fa_fail",
     "api_unauth",
@@ -19,25 +23,75 @@ VALID_TRIGGERS = (
     "path_match",
 )
 
+VALID_IP_MODES = ("direct", "proxy", "cloudflare")
+
+DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
+
+DEFAULT_UA_KEYWORDS = (
+    "modatscanner|zgrab|censys|shodan|nuclei|masscan|sqlmap|nikto|"
+    "gobuster|dirbuster|wpscan|acunetix|nessus|openvas|ffuf|httpx"
+)
+
 PROBE_PATH_FRAGMENTS = (
     "/.env",
     "/.git",
+    "/.svn",
+    "/.hg",
+    "/.htaccess",
+    "/.htpasswd",
+    "/.aws",
+    "/.ds_store",
     "/wp-login",
     "/wp-admin",
+    "/wp-content",
+    "/wp-includes",
     "/xmlrpc.php",
     "/phpmyadmin",
     "/pma",
     "/admin.php",
     "/config.php",
+    "/setup.php",
+    "/info.php",
+    "/phpinfo",
     "/shell",
     "/actuator",
     "/cgi-bin",
     "/vendor/phpunit",
+    "/boaform",
+    "/solr/",
+    "/geoserver",
+    "/jenkins",
+    "/manager/html",
+    "/autodiscover/autodiscover.xml",
+    "/ecp/",
+    "/telescope/",
+    "/debug/default/view",
+    "/server-status",
 )
 
 
 def default_rules() -> list[dict[str, Any]]:
     return [
+        {
+            "id": "rule_probe_trap",
+            "name": "敏感路径蜜罐 (秒封)",
+            "enabled": True,
+            "trigger": "probe_trap",
+            "path_prefix": "",
+            "window_sec": 300,
+            "threshold": 1,
+            "ban_minutes": 0,
+        },
+        {
+            "id": "rule_ua_scanner",
+            "name": "已知扫描器 / 测绘爬虫 (UA)",
+            "enabled": True,
+            "trigger": "ua_match",
+            "path_prefix": DEFAULT_UA_KEYWORDS,
+            "window_sec": 300,
+            "threshold": 1,
+            "ban_minutes": 0,
+        },
         {
             "id": "rule_auth_fail",
             "name": "登录密码连续爆破",
@@ -70,12 +124,12 @@ def default_rules() -> list[dict[str, Any]]:
         },
         {
             "id": "rule_scan_404",
-            "name": "高频 404 与敏感路径扫描",
+            "name": "高频 404 路径扫描",
             "enabled": True,
             "trigger": "scan_404",
             "path_prefix": "",
             "window_sec": 120,
-            "threshold": 15,
+            "threshold": 10,
             "ban_minutes": 1440,
         },
         {
@@ -85,7 +139,7 @@ def default_rules() -> list[dict[str, Any]]:
             "trigger": "rate_limited",
             "path_prefix": "",
             "window_sec": 300,
-            "threshold": 8,
+            "threshold": 3,
             "ban_minutes": 60,
         },
         {
@@ -108,6 +162,14 @@ def default_config() -> dict[str, Any]:
         "log_retention_days": 30,
         "log_max_rows": 5000,
         "trust_loopback_exempt": True,
+        "protect_private_ips": True,
+        "client_ip_mode": "direct",
+        "trusted_proxies": DEFAULT_TRUSTED_PROXIES,
+        "escalate_repeat_offenders": True,
+        "subnet_auto_ban_enabled": True,
+        "subnet_auto_ban_threshold": 3,
+        "subnet_auto_ban_minutes": 1440,
+        "sync_stalwart_blocklist": True,
         "rules": default_rules(),
     }
 
@@ -123,15 +185,30 @@ def normalize_ip_or_cidr(raw: str) -> str:
     return str(addr)
 
 
-def _ip_matches_entry(client_ip: str, entry: str) -> bool:
-    if client_ip == entry:
-        return True
-    if "/" not in entry:
+_PRIVATE_EXEMPT_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def is_private_or_loopback(ip_str: str) -> bool:
+    s = (ip_str or "").strip()
+    if not s:
         return False
+    if s.lower() == "localhost":
+        return True
     try:
-        addr = ipaddress.ip_address(client_ip)
-        net = ipaddress.ip_network(entry, strict=False)
-        return addr in net
+        if "/" in s:
+            net = ipaddress.ip_network(s, strict=False)
+            return any(net.version == p.version and net.subnet_of(p) for p in _PRIVATE_EXEMPT_NETS)
+        addr = ipaddress.ip_address(s)
+        return any(addr.version == p.version and addr in p for p in _PRIVATE_EXEMPT_NETS)
     except ValueError:
         return False
 
@@ -145,15 +222,85 @@ def _is_loopback(ip_str: str) -> bool:
         return False
 
 
+def _ip_matches_entry(client_ip: str, entry: str) -> bool:
+    if client_ip == entry:
+        return True
+    if "/" not in entry:
+        return False
+    try:
+        addr = ipaddress.ip_address(client_ip)
+        net = ipaddress.ip_network(entry, strict=False)
+        return addr in net
+    except ValueError:
+        return False
+
+
+def _parse_proxy_networks(raw: str) -> list[Any]:
+    out = []
+    for tok in re.split(r"[\s,;]+", (raw or "").strip()):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            if "/" in tok:
+                out.append(ipaddress.ip_network(tok, strict=False))
+            else:
+                addr = ipaddress.ip_address(tok)
+                out.append(ipaddress.ip_network(f"{addr}/{addr.max_prefixlen}", strict=False))
+        except ValueError:
+            continue
+    return out
+
+
+def _ip_in_networks(ip_str: str, nets: list[Any]) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return ip_str.strip().lower() == "localhost"
+    for n in nets:
+        try:
+            if addr in n:
+                return True
+        except TypeError:
+            continue
+    return False
+
+
+def _parse_valid_ip(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    try:
+        return str(ipaddress.ip_address(s))
+    except ValueError:
+        return ""
+
+
+def _match_ua_keywords(user_agent: str, pattern_raw: str) -> Optional[str]:
+    tokens = [t.strip().lower() for t in re.split(r"[|,\n]+", pattern_raw or "") if t.strip()]
+    if not tokens:
+        return None
+    ua_low = (user_agent or "").strip().lower()
+    for kw in tokens:
+        if kw in ("<empty>", "empty", "blank"):
+            if not ua_low:
+                return "<empty>"
+        elif kw in ua_low:
+            return kw
+    return None
+
+
 def sanitize_rule(r: dict[str, Any], idx: int) -> dict[str, Any]:
     rid = str(r.get("id") or f"rule_custom_{idx + 1}").strip()[:48]
     name = str(r.get("name") or f"自定义规则 {idx + 1}").strip()[:64]
     trigger = str(r.get("trigger") or "auth_fail").strip()
     if trigger not in VALID_TRIGGERS:
         raise ValueError(f"不支持的触发类型: {trigger}")
-    path_prefix = str(r.get("path_prefix") or "").strip()[:120]
+    path_prefix = str(r.get("path_prefix") or "").strip()[:400]
     if trigger == "path_match" and not path_prefix:
         raise ValueError(f"规则「{name}」选择了按路径匹配，必须填写路径前缀（例如 /api/public/）")
+    if trigger == "ua_match" and not path_prefix:
+        raise ValueError(f"规则「{name}」选择了 User-Agent 匹配，必须填写关键词（多个用 | 隔开，或填 <empty>）")
     window_sec = int(r.get("window_sec") or 60)
     threshold = int(r.get("threshold") or 5)
     ban_minutes = int(r.get("ban_minutes") if r.get("ban_minutes") is not None else 60)
@@ -180,10 +327,21 @@ def sanitize_config(raw: dict[str, Any]) -> dict[str, Any]:
     enabled = bool(raw.get("enabled", base["enabled"]))
     log_all = bool(raw.get("log_all_requests", base["log_all_requests"]))
     trust_lo = bool(raw.get("trust_loopback_exempt", base["trust_loopback_exempt"]))
-    retention_days = int(raw.get("log_retention_days") or base["log_retention_days"])
-    max_rows = int(raw.get("log_max_rows") or base["log_max_rows"])
-    retention_days = max(1, min(365, retention_days))
-    max_rows = max(500, min(50000, max_rows))
+    protect_priv = bool(raw.get("protect_private_ips", base["protect_private_ips"]))
+    ip_mode = str(raw.get("client_ip_mode") or base["client_ip_mode"]).strip().lower()
+    if ip_mode not in VALID_IP_MODES:
+        ip_mode = "direct"
+    trusted_proxies = str(
+        raw.get("trusted_proxies") if raw.get("trusted_proxies") is not None else base["trusted_proxies"]
+    ).strip()[:600]
+    escalate = bool(raw.get("escalate_repeat_offenders", base["escalate_repeat_offenders"]))
+    sub_en = bool(raw.get("subnet_auto_ban_enabled", base["subnet_auto_ban_enabled"]))
+    sub_thr = max(2, min(50, int(raw.get("subnet_auto_ban_threshold") or base["subnet_auto_ban_threshold"])))
+    sub_min = max(0, min(525600, int(raw.get("subnet_auto_ban_minutes") if raw.get("subnet_auto_ban_minutes") is not None else base["subnet_auto_ban_minutes"])))
+    sync_st = bool(raw.get("sync_stalwart_blocklist", base["sync_stalwart_blocklist"]))
+    retention_days = max(1, min(365, int(raw.get("log_retention_days") or base["log_retention_days"])))
+    max_rows = max(500, min(50000, int(raw.get("log_max_rows") or base["log_max_rows"])))
+
     raw_rules = raw.get("rules")
     if not isinstance(raw_rules, list):
         rules = default_rules()
@@ -197,25 +355,107 @@ def sanitize_config(raw: dict[str, Any]) -> dict[str, Any]:
         "log_retention_days": retention_days,
         "log_max_rows": max_rows,
         "trust_loopback_exempt": trust_lo,
+        "protect_private_ips": protect_priv,
+        "client_ip_mode": ip_mode,
+        "trusted_proxies": trusted_proxies or DEFAULT_TRUSTED_PROXIES,
+        "escalate_repeat_offenders": escalate,
+        "subnet_auto_ban_enabled": sub_en,
+        "subnet_auto_ban_threshold": sub_thr,
+        "subnet_auto_ban_minutes": sub_min,
+        "sync_stalwart_blocklist": sync_st,
         "rules": rules,
     }
 
 
 class IPGuard:
-    """Thread-safe IP access logger, configurable rule-based auto-banner, and blacklist/whitelist firewall."""
+    """Thread-safe IP access logger (batched async flush), rule-based auto-banner, subnet defense & firewall."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._flush_event = threading.Event()
+        self._flusher_started = False
         self._loaded = False
         self._config: dict[str, Any] = default_config()
+        self._proxy_nets: list[Any] = _parse_proxy_networks(DEFAULT_TRUSTED_PROXIES)
         self._bans: dict[str, dict[str, Any]] = {}
         self._whitelist: dict[str, dict[str, Any]] = {}
         self._rule_hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
         self._last_block_log: dict[str, float] = {}
-        self._write_count = 0
+        self._log_queue: deque[tuple[Any, ...]] = deque(maxlen=20000)
+        self._pending_hits: dict[str, int] = defaultdict(int)
+        self._flushed_batches = 0
         self._last_gc = time.monotonic()
 
+    def _ensure_flusher(self) -> None:
+        if self._flusher_started:
+            return
+        with self._lock:
+            if self._flusher_started:
+                return
+            self._flusher_started = True
+            t = threading.Thread(target=self._flush_loop, name="ip-guard-flusher", daemon=True)
+            t.start()
+
+    def _flush_loop(self) -> None:
+        while True:
+            self._flush_event.wait(timeout=1.5)
+            self._flush_event.clear()
+            try:
+                self.flush()
+            except Exception:
+                pass
+
+    def flush(self) -> None:
+        """Persist buffered access logs and batched hit_count increments in a single SQLite transaction."""
+        with self._flush_lock:
+            with self._lock:
+                logs_batch = list(self._log_queue)
+                self._log_queue.clear()
+                hits_batch = dict(self._pending_hits)
+                self._pending_hits.clear()
+                retention_days = int(self._config.get("log_retention_days", 30))
+                max_rows = int(self._config.get("log_max_rows", 5000))
+
+            if not logs_batch and not hits_batch:
+                return
+
+            try:
+                conn = db.get_conn()
+                if logs_batch:
+                    conn.executemany(
+                        """
+                        INSERT INTO ip_access_logs
+                          (ip, method, path, status_code, event_type, username, user_agent, detail, latency_ms, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        logs_batch,
+                    )
+                if hits_batch:
+                    conn.executemany(
+                        "UPDATE ip_bans SET hit_count = hit_count + ? WHERE ip = ?",
+                        [(cnt, ip_k) for ip_k, cnt in hits_batch.items()],
+                    )
+                self._flushed_batches += 1
+                if logs_batch and (self._flushed_batches % 20 == 0 or len(logs_batch) >= 200):
+                    cutoff = int(time.time()) - retention_days * 86400
+                    conn.execute("DELETE FROM ip_access_logs WHERE created_at < ?", (cutoff,))
+                    conn.execute(
+                        """
+                        DELETE FROM ip_access_logs
+                        WHERE id NOT IN (
+                            SELECT id FROM ip_access_logs ORDER BY id DESC LIMIT ?
+                        )
+                        """,
+                        (max_rows,),
+                    )
+                conn.commit()
+                conn.close()
+            except Exception:
+                pass
+
     def reload(self) -> None:
+        self.flush()
         with self._lock:
             saved = db.get_setting("ip_guard_config")
             if isinstance(saved, dict):
@@ -225,6 +465,7 @@ class IPGuard:
                     self._config = default_config()
             else:
                 self._config = default_config()
+            self._proxy_nets = _parse_proxy_networks(self._config.get("trusted_proxies", DEFAULT_TRUSTED_PROXIES))
 
             now = int(time.time())
             conn = db.get_conn()
@@ -239,6 +480,7 @@ class IPGuard:
                     self._bans[d["ip"]] = d
             self._whitelist = {r["ip"]: dict(r) for r in wl_rows}
             self._loaded = True
+        self._ensure_flusher()
 
     def _ensure_loaded(self) -> None:
         if not self._loaded:
@@ -246,6 +488,49 @@ class IPGuard:
 
     def is_env_disabled(self) -> bool:
         return os.getenv("WILDMAIL_DISABLE_IP_BAN", "").strip().lower() in ("1", "true", "yes")
+
+    def resolve_client_ip(self, request: Any) -> str:
+        """Resolve real client IP safely according to client_ip_mode (direct / proxy / cloudflare)."""
+        peer = (request.client.host if getattr(request, "client", None) else "") or ""
+        peer_clean = _parse_valid_ip(peer) or (peer.strip() or "unknown")[:64]
+
+        try:
+            self._ensure_loaded()
+            with self._lock:
+                mode = self._config.get("client_ip_mode", "direct")
+                proxy_nets = list(self._proxy_nets)
+        except Exception:
+            return peer_clean
+
+        if mode == "direct":
+            return peer_clean
+
+        # Only trust forwarding headers if direct TCP peer is in trusted_proxies
+        if not _ip_in_networks(peer_clean, proxy_nets):
+            return peer_clean
+
+        headers = getattr(request, "headers", None) or {}
+        if mode == "cloudflare":
+            cf_ip = _parse_valid_ip(headers.get("cf-connecting-ip", ""))
+            if cf_ip:
+                return cf_ip
+
+        # Rightmost untrusted IP in X-Forwarded-For prevents client-side XFF header spoofing
+        xff = (headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            parts = [_parse_valid_ip(p) for p in xff.split(",")]
+            parts = [p for p in parts if p]
+            for cand in reversed(parts):
+                if not _ip_in_networks(cand, proxy_nets):
+                    return cand
+            if parts:
+                return parts[-1]
+
+        xri = _parse_valid_ip(headers.get("x-real-ip", ""))
+        if xri:
+            return xri
+
+        return peer_clean
 
     def get_config(self) -> dict[str, Any]:
         self._ensure_loaded()
@@ -257,13 +542,42 @@ class IPGuard:
         db.set_setting("ip_guard_config", cfg)
         with self._lock:
             self._config = cfg
+            self._proxy_nets = _parse_proxy_networks(cfg.get("trusted_proxies", DEFAULT_TRUSTED_PROXIES))
             self._loaded = True
         return self.get_config()
+
+    def append_recommended_rules(self) -> tuple[int, dict[str, Any]]:
+        """Append missing default recommended rules (e.g. probe_trap, ua_match) without overwriting user rules."""
+        cur = self.get_config()
+        existing_ids = {r.get("id") for r in cur.get("rules", [])}
+        existing_trigs = {r.get("trigger") for r in cur.get("rules", [])}
+        added = 0
+        new_rules = list(cur.get("rules", []))
+        for dr in default_rules():
+            if dr["id"] not in existing_ids and dr["trigger"] not in existing_trigs:
+                new_rules.insert(0 if dr["trigger"] in ("probe_trap", "ua_match") else len(new_rules), dr)
+                added += 1
+        cur["rules"] = new_rules
+        saved = self.save_config(cur)
+        return added, saved
+
+    def is_protected_private(self, ip_or_cidr: str) -> bool:
+        self._ensure_loaded()
+        with self._lock:
+            protect_priv = bool(self._config.get("protect_private_ips", True))
+            trust_lo = bool(self._config.get("trust_loopback_exempt", True))
+        if protect_priv and is_private_or_loopback(ip_or_cidr):
+            return True
+        if trust_lo and _is_loopback(ip_or_cidr):
+            return True
+        return False
 
     def is_whitelisted(self, client_ip: str) -> bool:
         self._ensure_loaded()
         with self._lock:
             if self._config.get("trust_loopback_exempt", True) and _is_loopback(client_ip):
+                return True
+            if self._config.get("protect_private_ips", True) and is_private_or_loopback(client_ip):
                 return True
             for entry in self._whitelist.keys():
                 if _ip_matches_entry(client_ip, entry):
@@ -290,24 +604,14 @@ class IPGuard:
                 if _ip_matches_entry(client_ip, entry):
                     matched_key = entry
                     rec["hit_count"] = int(rec.get("hit_count") or 0) + 1
+                    self._pending_hits[entry] += 1
                     matched_ban = dict(rec)
                     break
             for k in expired_keys:
                 self._bans.pop(k, None)
 
-        if expired_keys:
-            # Keep expired bans in SQLite as history (status shown as '已过期' in UI); only evict from active memory cache
-            pass
-
         if matched_key:
-            try:
-                conn = db.get_conn()
-                conn.execute("UPDATE ip_bans SET hit_count = hit_count + 1 WHERE ip = ?", (matched_key,))
-                conn.commit()
-                conn.close()
-            except Exception:
-                pass
-
+            self._ensure_flusher()
         return matched_ban
 
     def should_log_blocked(self, client_ip: str) -> bool:
@@ -321,6 +625,74 @@ class IPGuard:
                 self._last_block_log.clear()
             return True
 
+    def _maybe_auto_ban_subnet(self, single_ip: str) -> Optional[dict[str, Any]]:
+        """If >= threshold distinct active banned IPv4s share a /24 subnet, auto-ban the /24 subnet."""
+        if "/" in single_ip or is_private_or_loopback(single_ip):
+            return None
+        try:
+            addr = ipaddress.ip_address(single_ip)
+            if addr.version != 4:
+                return None
+            net = ipaddress.ip_network(f"{addr}/24", strict=False)
+            cidr = str(net)
+        except ValueError:
+            return None
+
+        with self._lock:
+            if not self._config.get("subnet_auto_ban_enabled", True):
+                return None
+            threshold = int(self._config.get("subnet_auto_ban_threshold", 3))
+            sub_mins = int(self._config.get("subnet_auto_ban_minutes", 1440))
+            if cidr in self._bans:
+                return None
+            # Never auto-ban a /24 that covers any whitelisted IP
+            for wl_entry in self._whitelist.keys():
+                try:
+                    if "/" in wl_entry:
+                        if net.overlaps(ipaddress.ip_network(wl_entry, strict=False)):
+                            return None
+                    elif ipaddress.ip_address(wl_entry) in net:
+                        return None
+                except ValueError:
+                    continue
+            now = int(time.time())
+            matching_ips = set()
+            for entry, rec in self._bans.items():
+                if "/" in entry:
+                    continue
+                if rec["expires_at"] > 0 and rec["expires_at"] <= now:
+                    continue
+                try:
+                    if ipaddress.ip_address(entry) in net:
+                        matching_ips.add(entry)
+                except ValueError:
+                    continue
+
+        if len(matching_ips) < threshold:
+            return None
+
+        dur_txt = "永久封禁" if sub_mins == 0 else f"封禁 {sub_mins} 分钟"
+        reason = f"同网段联防：{cidr} 内已有 {len(matching_ips)} 个 IP 被封（{dur_txt}）"
+        rec = self.ban_ip(
+            cidr,
+            reason=reason,
+            source="auto",
+            rule_name="同网段联防 (/24)",
+            ban_minutes=sub_mins,
+            is_auto=False,
+            check_subnet=False,
+        )
+        self.log_event(
+            ip=cidr,
+            method="AUTO",
+            path="/subnet-defense",
+            status_code=403,
+            event_type="auto_ban",
+            detail=reason,
+            latency_ms=0,
+        )
+        return rec
+
     def ban_ip(
         self,
         ip_raw: str,
@@ -328,28 +700,47 @@ class IPGuard:
         source: str = "manual",
         rule_name: str = "",
         ban_minutes: int = 60,
+        is_auto: bool = False,
+        check_subnet: bool = True,
     ) -> dict[str, Any]:
         self._ensure_loaded()
         norm = normalize_ip_or_cidr(ip_raw)
         now = int(time.time())
         mins = max(0, min(525600, int(ban_minutes)))
-        expires_at = 0 if mins == 0 else now + mins * 60
         reason_clean = (reason or "").strip()[:240]
         rule_clean = (rule_name or "").strip()[:80]
 
+        with self._lock:
+            escalate = bool(self._config.get("escalate_repeat_offenders", True))
+
         conn = db.get_conn()
+        prev = conn.execute("SELECT offense_count, expires_at FROM ip_bans WHERE ip = ?", (norm,)).fetchone()
+        offense_count = 1
+        if prev:
+            prev_off = int(prev["offense_count"] or 1)
+            offense_count = prev_off + 1 if is_auto else max(1, prev_off)
+            if is_auto and escalate and mins > 0:
+                if offense_count >= 3:
+                    mins = 0
+                    reason_clean = f"{reason_clean} [第 {offense_count} 次再犯→永久]"[:240]
+                elif offense_count == 2:
+                    mins = min(43200, mins * 4)
+                    reason_clean = f"{reason_clean} [第 2 次再犯→{mins}分]"[:240]
+
+        expires_at = 0 if mins == 0 else now + mins * 60
         conn.execute(
             """
-            INSERT INTO ip_bans (ip, reason, source, rule_name, hit_count, created_at, expires_at)
-            VALUES (?, ?, ?, ?, 0, ?, ?)
+            INSERT INTO ip_bans (ip, reason, source, rule_name, hit_count, offense_count, created_at, expires_at)
+            VALUES (?, ?, ?, ?, 0, ?, ?, ?)
             ON CONFLICT(ip) DO UPDATE SET
               reason = excluded.reason,
               source = excluded.source,
               rule_name = excluded.rule_name,
+              offense_count = excluded.offense_count,
               created_at = excluded.created_at,
               expires_at = excluded.expires_at
             """,
-            (norm, reason_clean, source, rule_clean, now, expires_at),
+            (norm, reason_clean, source, rule_clean, offense_count, now, expires_at),
         )
         row = conn.execute("SELECT * FROM ip_bans WHERE ip = ?", (norm,)).fetchone()
         conn.commit()
@@ -358,10 +749,16 @@ class IPGuard:
         rec = dict(row)
         with self._lock:
             self._bans[norm] = rec
+
+        if check_subnet:
+            sub_rec = self._maybe_auto_ban_subnet(norm)
+            if sub_rec:
+                rec["subnet_ban"] = sub_rec
         return rec
 
     def unban_ip(self, ip_raw: str) -> bool:
         self._ensure_loaded()
+        self.flush()
         target = (ip_raw or "").strip()
         try:
             norm = normalize_ip_or_cidr(target)
@@ -375,14 +772,90 @@ class IPGuard:
         with self._lock:
             self._bans.pop(norm, None)
             self._bans.pop(target, None)
-            # Clear sliding-window hit counters for this IP so it starts fresh
             dead = [k for k in self._rule_hits.keys() if k[1] == norm or k[1] == target]
             for k in dead:
                 self._rule_hits.pop(k, None)
         return deleted
 
+    def batch_unban(self, ips: list[str]) -> list[str]:
+        self._ensure_loaded()
+        self.flush()
+        removed: list[str] = []
+        for raw in ips:
+            t = (raw or "").strip()
+            if not t:
+                continue
+            if self.unban_ip(t):
+                try:
+                    removed.append(normalize_ip_or_cidr(t))
+                except ValueError:
+                    removed.append(t)
+        return removed
+
+    def import_bans(
+        self,
+        raw_text: str,
+        ban_minutes: int = 0,
+        reason: str = "批量导入封禁",
+        protect_ip: str = "",
+    ) -> dict[str, Any]:
+        self._ensure_loaded()
+        imported: list[str] = []
+        skipped: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for line in (raw_text or "").splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if not clean:
+                continue
+            for tok in re.split(r"[\s,;]+", clean):
+                tok = tok.strip()
+                if not tok:
+                    continue
+                try:
+                    norm = normalize_ip_or_cidr(tok)
+                except ValueError:
+                    skipped.append({"ip": tok, "reason": "格式无效"})
+                    continue
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                if protect_ip and (norm == protect_ip or _ip_matches_entry(protect_ip, norm)):
+                    skipped.append({"ip": norm, "reason": "包含当前管理 IP"})
+                    continue
+                if self.is_protected_private(norm):
+                    skipped.append({"ip": norm, "reason": "受保护的回环/内网网段"})
+                    continue
+                if self.is_whitelisted(norm):
+                    skipped.append({"ip": norm, "reason": "已在白名单中"})
+                    continue
+                self.ban_ip(
+                    norm,
+                    reason=reason or "批量导入封禁",
+                    source="manual",
+                    rule_name="批量导入",
+                    ban_minutes=ban_minutes,
+                    is_auto=False,
+                    check_subnet=False,
+                )
+                imported.append(norm)
+        return {"imported": imported, "imported_count": len(imported), "skipped": skipped[:50]}
+
+    def export_bans(self, active_only: bool = True) -> str:
+        bans = self.list_bans()
+        lines = [
+            f"# WildMail IP Firewall Export ({time.strftime('%Y-%m-%d %H:%M:%S')})",
+            f"# Mode: {'active_only' if active_only else 'all'}",
+        ]
+        for b in bans:
+            if active_only and not b.get("is_active"):
+                continue
+            rsn = (b.get("reason") or b.get("rule_name") or "").replace("\n", " ")
+            lines.append(f"{b['ip']}  # {b.get('source', 'manual')} | {rsn}")
+        return "\n".join(lines) + "\n"
+
     def clear_bans(self, mode: str = "expired") -> int:
         self._ensure_loaded()
+        self.flush()
         now = int(time.time())
         conn = db.get_conn()
         if mode == "auto":
@@ -399,6 +872,7 @@ class IPGuard:
 
     def list_bans(self) -> list[dict[str, Any]]:
         self._ensure_loaded()
+        self.flush()
         now = int(time.time())
         conn = db.get_conn()
         rows = conn.execute("SELECT * FROM ip_bans ORDER BY created_at DESC").fetchall()
@@ -418,7 +892,6 @@ class IPGuard:
             if is_active:
                 active_map[d["ip"]] = d
             res.append(d)
-        # Active bans first, then expired history by newest
         res.sort(key=lambda x: (0 if x["is_active"] else 1, -int(x.get("created_at") or 0)))
         with self._lock:
             self._bans = active_map
@@ -445,12 +918,12 @@ class IPGuard:
         conn = db.get_conn()
         conn.execute(
             """
-            INSERT INTO ip_whitelist (ip, note, created_at) VALUES (?, ?, ?)
+            INSERT INTO ip_whitelist (ip, note, created_at)
+            VALUES (?, ?, ?)
             ON CONFLICT(ip) DO UPDATE SET note = excluded.note
             """,
             (norm, note_clean, now),
         )
-        # Auto-unban exact entry if currently banned
         conn.execute("DELETE FROM ip_bans WHERE ip = ?", (norm,))
         row = conn.execute("SELECT * FROM ip_whitelist WHERE ip = ?", (norm,)).fetchone()
         conn.commit()
@@ -488,21 +961,21 @@ class IPGuard:
             self._whitelist = {d["ip"]: d for d in res}
         return res
 
-    def classify_event(self, path: str, status_code: int) -> str:
+    def classify_event(self, path: str, status_code: int, user_agent: str = "") -> str:
         low_path = (path or "").lower()
         if status_code == 429:
             return "rate_limited"
         if low_path == "/api/auth/login" and status_code == 401:
             return "auth_fail"
-        if low_path == "/api/auth/verify-2fa" and status_code == 401:
+        if low_path == "/api/auth/verify-2fa" and status_code in (400, 401):
             return "2fa_fail"
         if (low_path.startswith("/api/v1/") or low_path.startswith("/mcp")) and status_code == 401:
             return "api_unauth"
+        if status_code in (400, 403, 404, 405) and (
+            any(frag in low_path for frag in PROBE_PATH_FRAGMENTS) or low_path == "/api/setup/admin"
+        ):
+            return "probe_trap"
         if status_code == 404:
-            return "scan_404"
-        if status_code == 403 and any(frag in low_path for frag in PROBE_PATH_FRAGMENTS):
-            return "scan_404"
-        if status_code == 403 and low_path == "/api/setup/admin":
             return "scan_404"
         return "access"
 
@@ -521,23 +994,10 @@ class IPGuard:
         self._ensure_loaded()
         with self._lock:
             log_all = bool(self._config.get("log_all_requests", True))
-            retention_days = int(self._config.get("log_retention_days", 30))
-            max_rows = int(self._config.get("log_max_rows", 5000))
-            self._write_count += 1
-            do_prune = (self._write_count % 100) == 0
-
-        if not log_all and event_type == "access" and status_code < 400:
-            return
-
-        now = int(time.time())
-        try:
-            conn = db.get_conn()
-            conn.execute(
-                """
-                INSERT INTO ip_access_logs
-                  (ip, method, path, status_code, event_type, username, user_agent, detail, latency_ms, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+            if not log_all and event_type == "access" and status_code < 400:
+                return
+            now = int(time.time())
+            self._log_queue.append(
                 (
                     (ip or "unknown")[:64],
                     (method or "GET")[:12],
@@ -549,24 +1009,12 @@ class IPGuard:
                     (detail or "")[:240],
                     max(0, int(latency_ms)),
                     now,
-                ),
-            )
-            if do_prune:
-                cutoff = now - retention_days * 86400
-                conn.execute("DELETE FROM ip_access_logs WHERE created_at < ?", (cutoff,))
-                conn.execute(
-                    """
-                    DELETE FROM ip_access_logs
-                    WHERE id NOT IN (
-                        SELECT id FROM ip_access_logs ORDER BY id DESC LIMIT ?
-                    )
-                    """,
-                    (max_rows,),
                 )
-            conn.commit()
-            conn.close()
-        except Exception:
-            pass
+            )
+            need_signal = len(self._log_queue) >= 50
+        self._ensure_flusher()
+        if need_signal:
+            self._flush_event.set()
 
     def evaluate_rules(
         self,
@@ -584,13 +1032,13 @@ class IPGuard:
 
         now_mono = time.monotonic()
         triggered_rule: Optional[dict[str, Any]] = None
+        matched_extra = ""
         hit_count = 0
 
         with self._lock:
             if not self._config.get("enabled", True):
                 return None
 
-            # Periodic GC of old sliding-window buckets
             if (now_mono - self._last_gc) > 300.0 or len(self._rule_hits) > 10000:
                 self._last_gc = now_mono
                 dead = []
@@ -607,18 +1055,27 @@ class IPGuard:
                     continue
                 trig = rule.get("trigger", "")
                 prefix = (rule.get("path_prefix") or "").strip()
-                if prefix and not (path or "").startswith(prefix):
-                    continue
 
                 matched = False
-                if trig == "any_request":
-                    matched = True
-                elif trig == "path_match":
-                    matched = bool(prefix and (path or "").startswith(prefix))
-                elif trig == "http_4xx":
-                    matched = 400 <= int(status_code) < 500
-                elif trig == event_type:
-                    matched = True
+                extra = ""
+                if trig == "ua_match":
+                    kw = _match_ua_keywords(user_agent, prefix)
+                    if kw:
+                        matched = True
+                        extra = f"UA={kw}"
+                else:
+                    if prefix and not (path or "").startswith(prefix):
+                        continue
+                    if trig == "any_request":
+                        matched = True
+                    elif trig == "path_match":
+                        matched = bool(prefix and (path or "").startswith(prefix))
+                    elif trig == "http_4xx":
+                        matched = 400 <= int(status_code) < 500
+                    elif trig == "scan_404":
+                        matched = event_type in ("scan_404", "probe_trap")
+                    elif trig == event_type:
+                        matched = True
 
                 if not matched:
                     continue
@@ -634,23 +1091,28 @@ class IPGuard:
                 if len(dq) >= thresh:
                     triggered_rule = dict(rule)
                     hit_count = len(dq)
+                    matched_extra = extra
                     dq.clear()
                     break
 
         if not triggered_rule:
             return None
 
-        ban_mins = int(triggered_rule.get("ban_minutes") or 0)
-        rname = triggered_rule.get("name") or triggered_rule.get("id") or "auto-rule"
-        win_s = int(triggered_rule.get("window_sec") or 60)
-        dur_txt = "永久封禁" if ban_mins == 0 else f"封禁 {ban_mins} 分钟"
-        reason = f"触发规则「{rname}」：{win_s}秒内命中 {hit_count} 次（{dur_txt}）"
+        ban_min = int(triggered_rule.get("ban_minutes") or 0)
+        dur_txt = "永久封禁" if ban_min == 0 else f"封禁 {ban_min} 分钟"
+        extra_txt = f" ({matched_extra})" if matched_extra else ""
+        reason = (
+            f"触发规则「{triggered_rule['name']}」{extra_txt}："
+            f"{int(triggered_rule['window_sec'])}秒内命中 {hit_count} 次（{dur_txt}）"
+        )
         ban_rec = self.ban_ip(
             client_ip,
             reason=reason,
             source="auto",
-            rule_name=rname,
-            ban_minutes=ban_mins,
+            rule_name=triggered_rule["name"],
+            ban_minutes=ban_min,
+            is_auto=True,
+            check_subnet=True,
         )
         self.log_event(
             ip=client_ip,
@@ -659,7 +1121,7 @@ class IPGuard:
             status_code=403,
             event_type="auto_ban",
             user_agent=user_agent,
-            detail=reason,
+            detail=ban_rec.get("reason") or reason,
             latency_ms=0,
         )
         return ban_rec
@@ -673,6 +1135,7 @@ class IPGuard:
         page_size: int = 50,
     ) -> dict[str, Any]:
         self._ensure_loaded()
+        self.flush()
         p = max(1, int(page))
         ps = max(10, min(200, int(page_size)))
         where = []
@@ -723,6 +1186,9 @@ class IPGuard:
         }
 
     def clear_logs(self) -> int:
+        self._ensure_loaded()
+        with self._lock:
+            self._log_queue.clear()
         conn = db.get_conn()
         cur = conn.execute("DELETE FROM ip_access_logs")
         cnt = cur.rowcount
@@ -732,6 +1198,7 @@ class IPGuard:
 
     def get_stats(self) -> dict[str, Any]:
         self._ensure_loaded()
+        self.flush()
         now = int(time.time())
         since_24h = now - 86400
         conn = db.get_conn()
@@ -750,7 +1217,6 @@ class IPGuard:
                 (since_24h,),
             ).fetchone()["c"]
         )
-        # Reconcile throttled banned_block hits from ip_bans so total/alert/blocked counts are always >= real hit_count
         logged_blocks_by_ip = {
             r["ip"]: int(r["c"])
             for r in conn.execute(
@@ -805,3 +1271,4 @@ class IPGuard:
 
 
 ip_guard = IPGuard()
+security.set_client_ip_resolver(ip_guard.resolve_client_ip)

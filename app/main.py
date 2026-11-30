@@ -14,14 +14,14 @@ import httpx
 import pyotp
 import qrcode
 from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 import cloudflare_dns as cfdns
 import db
 from ai_api import build_ai_router
 from invites import build_invite_router, count_pending_applications
-from ip_guard import default_rules, ip_guard, normalize_ip_or_cidr
+from ip_guard import default_rules, ip_guard, is_private_or_loopback, normalize_ip_or_cidr
 from security import (
     build_content_disposition,
     get_client_ip,
@@ -87,7 +87,7 @@ async def security_headers_middleware(request: Request, call_next):
 
     if not path.startswith("/.well-known/acme-challenge/"):
         status = response.status_code
-        ev = ip_guard.classify_event(path, status)
+        ev = ip_guard.classify_event(path, status, user_agent=ua)
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         audit_user = str(getattr(request.state, "audit_user", "") or "")
@@ -114,15 +114,122 @@ async def security_headers_middleware(request: Request, call_next):
                 user_agent=ua,
                 latency_ms=latency_ms,
             )
-            ip_guard.evaluate_rules(
+            ban_hit = ip_guard.evaluate_rules(
                 client_ip=client_ip,
                 event_type=ev,
                 path=path,
                 status_code=status,
                 user_agent=ua,
             )
+            if ban_hit:
+                _schedule_stalwart_block(ban_hit["ip"])
+                if isinstance(ban_hit.get("subnet_ban"), dict):
+                    _schedule_stalwart_block(ban_hit["subnet_ban"]["ip"])
 
     return response
+
+
+def _should_sync_ip_to_stalwart(addr: str) -> bool:
+    if not addr or addr == "unknown":
+        return False
+    if is_private_or_loopback(addr):
+        return False
+    cfg = ip_guard.get_config()
+    return bool(cfg.get("sync_stalwart_blocklist", True))
+
+
+def _schedule_stalwart_block(addr: str) -> None:
+    if not _should_sync_ip_to_stalwart(addr):
+        return
+    try:
+        asyncio.get_running_loop().create_task(_stalwart_block_safe(addr))
+    except RuntimeError:
+        pass
+
+
+def _schedule_stalwart_unblock(addr: str) -> None:
+    if not addr or is_private_or_loopback(addr):
+        return
+    try:
+        asyncio.get_running_loop().create_task(_stalwart_unblock_safe(addr))
+    except RuntimeError:
+        pass
+
+
+async def _stalwart_block_safe(addr: str) -> None:
+    try:
+        if await stalwart.is_bootstrapped():
+            await stalwart.block_ip(addr, reason="manual")
+    except Exception:
+        pass
+
+
+async def _stalwart_unblock_safe(addr: str) -> None:
+    try:
+        if await stalwart.is_bootstrapped():
+            await stalwart.unblock_ip(addr)
+    except Exception:
+        pass
+
+
+async def _run_stalwart_blocklist_sync() -> dict[str, Any]:
+    """Bidirectional sync between WildMail active public IP bans and Stalwart x:BlockedIp (ports 25/465/587/993)."""
+    if not await stalwart.is_bootstrapped():
+        return {"ok": False, "pushed": 0, "pulled": 0, "stalwart_total": 0, "error": "Stalwart 尚未完成初始化"}
+
+    st_list = await stalwart.list_blocked_ips()
+    st_by_addr = {(x.get("address") or "").strip(): x for x in st_list if x.get("address")}
+
+    # 1. Pull mail-port attackers caught by Stalwart into WildMail firewall
+    pulled = 0
+    for addr, item in st_by_addr.items():
+        try:
+            norm = normalize_ip_or_cidr(addr)
+        except ValueError:
+            continue
+        if is_private_or_loopback(norm) or ip_guard.is_whitelisted(norm):
+            continue
+        if not ip_guard.is_ip_currently_banned(norm):
+            st_reason = str(item.get("reason") or "mailPortBlock")
+            ip_guard.ban_ip(
+                norm,
+                reason=f"邮件端口联动 (Stalwart): {st_reason}",
+                source="stalwart",
+                rule_name="邮件端口防护",
+                ban_minutes=0,
+                is_auto=False,
+                check_subnet=True,
+            )
+            ip_guard.log_event(
+                ip=norm,
+                method="MAIL",
+                path="/stalwart/blocked-ip",
+                status_code=403,
+                event_type="auto_ban",
+                detail=f"从 Stalwart 邮件端口同步封禁 ({st_reason})",
+            )
+            pulled += 1
+
+    # 2. Push WildMail active public bans into Stalwart mail ports
+    active_public = [
+        b["ip"]
+        for b in ip_guard.list_bans()
+        if b.get("is_active") and not is_private_or_loopback(b["ip"]) and not ip_guard.is_whitelisted(b["ip"])
+    ]
+    pushed = await stalwart.push_blocked_ips_batch(active_public)
+    latest = await stalwart.list_blocked_ips()
+    return {"ok": True, "pushed": pushed, "pulled": pulled, "stalwart_total": len(latest)}
+
+
+async def _stalwart_blocklist_bg_loop() -> None:
+    await asyncio.sleep(15)
+    while True:
+        try:
+            if ip_guard.get_config().get("sync_stalwart_blocklist", True):
+                await _run_stalwart_blocklist_sync()
+        except Exception:
+            pass
+        await asyncio.sleep(300)
 
 
 @app.on_event("startup")
@@ -159,6 +266,17 @@ async def on_startup() -> None:
             await stalwart.sync_wildcard_rules(doms, _get_all_mailboxes())
     except Exception:
         pass
+
+    # Periodic bidirectional sync with Stalwart mail-port IP blocklist
+    try:
+        asyncio.get_running_loop().create_task(_stalwart_blocklist_bg_loop())
+    except RuntimeError:
+        pass
+
+
+@app.on_event("shutdown")
+async def on_shutdown() -> None:
+    ip_guard.flush()
 
 
 # ---------------- Helpers ----------------
@@ -586,6 +704,14 @@ class IPGuardConfigReq(BaseModel):
     log_retention_days: int = 30
     log_max_rows: int = 5000
     trust_loopback_exempt: bool = True
+    protect_private_ips: bool = True
+    client_ip_mode: str = "direct"
+    trusted_proxies: str = "127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
+    escalate_repeat_offenders: bool = True
+    subnet_auto_ban_enabled: bool = True
+    subnet_auto_ban_threshold: int = 3
+    subnet_auto_ban_minutes: int = 1440
+    sync_stalwart_blocklist: bool = True
     rules: list[dict[str, Any]] = []
 
 
@@ -604,12 +730,28 @@ class IPClearBansReq(BaseModel):
     mode: str = "expired"
 
 
+class IPBatchUnbanReq(BaseModel):
+    ips: list[str] = []
+
+
+class IPImportBansReq(BaseModel):
+    text: str = ""
+    ban_minutes: int = 0
+    reason: str = "批量导入封禁"
+
+
 @app.get("/api/security/ip-guard/overview")
 async def api_ip_guard_overview(request: Request, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
     your_ip = get_client_ip(request)
     bans = ip_guard.list_bans()
     whitelist = ip_guard.list_whitelist()
     active_bans = [b for b in bans if b.get("is_active")]
+    stalwart_blocked_count = -1
+    try:
+        if await stalwart.is_bootstrapped():
+            stalwart_blocked_count = len(await stalwart.list_blocked_ips())
+    except Exception:
+        stalwart_blocked_count = -1
     return {
         "ok": True,
         "your_ip": your_ip,
@@ -619,6 +761,7 @@ async def api_ip_guard_overview(request: Request, sess: dict = Depends(_require_
         "bans": bans,
         "active_ban_count": len(active_bans),
         "active_ban_ips": [b["ip"] for b in active_bans],
+        "stalwart_blocked_count": stalwart_blocked_count,
         "whitelist": whitelist,
         "stats": ip_guard.get_stats(),
     }
@@ -641,6 +784,17 @@ async def api_ip_guard_reset_rules(sess: dict = Depends(_require_super_admin)) -
     return {"ok": True, "config": cfg}
 
 
+@app.post("/api/security/ip-guard/config/append-recommended")
+async def api_ip_guard_append_recommended(sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    added, cfg = ip_guard.append_recommended_rules()
+    return {"ok": True, "added": added, "config": cfg}
+
+
+@app.post("/api/security/ip-guard/sync-stalwart")
+async def api_ip_guard_sync_stalwart(sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    return await _run_stalwart_blocklist_sync()
+
+
 @app.post("/api/security/ip-guard/bans")
 async def api_ip_guard_ban_ip(
     req: IPBanReq,
@@ -653,8 +807,12 @@ async def api_ip_guard_ban_ip(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"IP 或网段格式无效：{e}")
     if norm == your_ip or (your_ip and ip_guard.is_whitelisted(norm)):
+        if ip_guard.is_protected_private(norm):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{norm} 属于受保护的回环/内网反代网段（为防止拦断本机反代已禁止封禁；如确需封禁请先在规则页关闭「豁免内网反代网段」）",
+            )
         raise HTTPException(status_code=400, detail="不能封禁当前正在操作的管理 IP 或白名单内的 IP")
-    # Also prevent CIDR that covers the admin's own IP
     if "/" in norm and your_ip:
         import ipaddress
         try:
@@ -679,7 +837,76 @@ async def api_ip_guard_ban_ip(
         username=str(sess.get("mailbox_email") or sess.get("username") or ""),
         detail=rec.get("reason") or "管理员手动封禁",
     )
+    _schedule_stalwart_block(norm)
+    if isinstance(rec.get("subnet_ban"), dict):
+        _schedule_stalwart_block(rec["subnet_ban"]["ip"])
     return {"ok": True, "ban": rec}
+
+
+@app.post("/api/security/ip-guard/bans/batch-unban")
+async def api_ip_guard_batch_unban(
+    req: IPBatchUnbanReq,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    removed = ip_guard.batch_unban(req.ips or [])
+    uname = str(sess.get("mailbox_email") or sess.get("username") or "")
+    for ip_item in removed:
+        ip_guard.log_event(
+            ip=ip_item[:64],
+            method="ADMIN",
+            path="/api/security/ip-guard/bans/batch-unban",
+            status_code=200,
+            event_type="unban",
+            username=uname,
+            detail="管理员批量解封",
+        )
+        _schedule_stalwart_unblock(ip_item)
+    return {"ok": True, "removed_count": len(removed), "removed": removed}
+
+
+@app.post("/api/security/ip-guard/bans/import")
+async def api_ip_guard_import_bans(
+    req: IPImportBansReq,
+    request: Request,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    your_ip = get_client_ip(request)
+    res = ip_guard.import_bans(
+        raw_text=req.text,
+        ban_minutes=req.ban_minutes,
+        reason=req.reason or "批量导入封禁",
+        protect_ip=your_ip,
+    )
+    if res["imported"]:
+        ip_guard.log_event(
+            ip=f"batch({res['imported_count']})",
+            method="ADMIN",
+            path="/api/security/ip-guard/bans/import",
+            status_code=200,
+            event_type="manual_ban",
+            username=str(sess.get("mailbox_email") or sess.get("username") or ""),
+            detail=f"批量导入 {res['imported_count']} 条封禁记录",
+        )
+        if ip_guard.get_config().get("sync_stalwart_blocklist", True):
+            pub_ips = [x for x in res["imported"] if not is_private_or_loopback(x)]
+            if pub_ips:
+                try:
+                    asyncio.get_running_loop().create_task(stalwart.push_blocked_ips_batch(pub_ips))
+                except RuntimeError:
+                    pass
+    return {"ok": True, **res}
+
+
+@app.get("/api/security/ip-guard/bans/export")
+async def api_ip_guard_export_bans(
+    active_only: bool = True,
+    sess: dict = Depends(_require_super_admin),
+) -> PlainTextResponse:
+    txt = ip_guard.export_bans(active_only=active_only)
+    return PlainTextResponse(
+        content=txt,
+        headers={"Content-Disposition": 'attachment; filename="wildmail-ip-bans.txt"'},
+    )
 
 
 @app.delete("/api/security/ip-guard/bans/{target:path}")
@@ -698,6 +925,7 @@ async def api_ip_guard_unban_ip(
             username=str(sess.get("mailbox_email") or sess.get("username") or ""),
             detail="管理员解除封禁",
         )
+        _schedule_stalwart_unblock(target)
     return {"ok": True, "deleted": ok}
 
 
@@ -718,6 +946,7 @@ async def api_ip_guard_add_whitelist(
 ) -> dict[str, Any]:
     try:
         rec = ip_guard.add_whitelist(req.ip, note=req.note)
+        _schedule_stalwart_unblock(rec["ip"])
         return {"ok": True, "item": rec}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"IP 或网段格式无效：{e}")

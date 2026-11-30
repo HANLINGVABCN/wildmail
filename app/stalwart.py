@@ -1324,3 +1324,63 @@ class StalwartClient:
             "sent_via": sent_via,
             "archived_to_sent": archived,
         }
+
+    # ---------------- Stalwart Mail-Port IP Blocklist (x:BlockedIp) ----------------
+
+    async def list_blocked_ips(self) -> list[dict[str, Any]]:
+        """List all IP / CIDR entries currently blocked on Stalwart mail ports (25/465/587/993/143)."""
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:BlockedIp/get", {"accountId": acct, "ids": None}, "bip0"]])
+        return res["methodResponses"][0][1].get("list", [])
+
+    async def block_ip(self, address: str, reason: str = "manual") -> bool:
+        """Add an IP or CIDR to Stalwart x:BlockedIp (idempotent; ignores already-blocked entries)."""
+        addr = (address or "").strip()
+        if not addr:
+            return False
+        existing = await self.list_blocked_ips()
+        if any((x.get("address") or "").strip().lower() == addr.lower() for x in existing):
+            return False
+        acct = await self.get_mgmt_account_id()
+        safe_reason = reason if reason in ("manual", "portScanning", "bruteForce", "spam", "rateLimit") else "manual"
+        res = await self.jmap_call(
+            [
+                [
+                    "x:BlockedIp/set",
+                    {"accountId": acct, "create": {"b0": {"address": addr, "reason": safe_reason}}},
+                    "bip1",
+                ]
+            ]
+        )
+        created = res["methodResponses"][0][1].get("created") or {}
+        return "b0" in created
+
+    async def unblock_ip(self, address: str) -> int:
+        """Remove matching IP/CIDR entry from Stalwart x:BlockedIp."""
+        addr = (address or "").strip().lower()
+        if not addr:
+            return 0
+        existing = await self.list_blocked_ips()
+        ids = [x["id"] for x in existing if (x.get("address") or "").strip().lower() == addr and x.get("id")]
+        if not ids:
+            return 0
+        acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:BlockedIp/set", {"accountId": acct, "destroy": ids}, "bip2"]])
+        destroyed = res["methodResponses"][0][1].get("destroyed") or []
+        return len(destroyed)
+
+    async def push_blocked_ips_batch(self, addresses: list[str]) -> int:
+        """Push a list of public IP/CIDR entries into Stalwart x:BlockedIp in a single JMAP call."""
+        clean = [a.strip() for a in addresses if a and a.strip()]
+        if not clean:
+            return 0
+        existing = await self.list_blocked_ips()
+        existing_set = {(x.get("address") or "").strip().lower() for x in existing}
+        to_add = [a for a in dict.fromkeys(clean) if a.lower() not in existing_set]
+        if not to_add:
+            return 0
+        acct = await self.get_mgmt_account_id()
+        create_map = {f"b{i}": {"address": a, "reason": "manual"} for i, a in enumerate(to_add[:200])}
+        res = await self.jmap_call([["x:BlockedIp/set", {"accountId": acct, "create": create_map}, "bip3"]])
+        created = res["methodResponses"][0][1].get("created") or {}
+        return len(created)

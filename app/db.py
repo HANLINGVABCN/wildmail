@@ -228,6 +228,7 @@ def init_db() -> None:
             source TEXT NOT NULL DEFAULT 'manual',
             rule_name TEXT NOT NULL DEFAULT '',
             hit_count INTEGER NOT NULL DEFAULT 0,
+            offense_count INTEGER NOT NULL DEFAULT 1,
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL DEFAULT 0
         );
@@ -259,6 +260,10 @@ def init_db() -> None:
         cur.execute("ALTER TABLE invite_codes ADD COLUMN allow_subdomain INTEGER NOT NULL DEFAULT 0")
     if "subdomain" not in inv_cols:
         cur.execute("ALTER TABLE invite_codes ADD COLUMN subdomain TEXT NOT NULL DEFAULT ''")
+
+    ban_cols = {r["name"] for r in cur.execute("PRAGMA table_info(ip_bans)").fetchall()}
+    if "offense_count" not in ban_cols:
+        cur.execute("ALTER TABLE ip_bans ADD COLUMN offense_count INTEGER NOT NULL DEFAULT 1")
 
     # Normalize legacy session roles safely
     cur.execute("UPDATE sessions SET role = 'super_admin' WHERE role = 'admin' AND (mailbox_email IS NULL OR mailbox_email = '')")

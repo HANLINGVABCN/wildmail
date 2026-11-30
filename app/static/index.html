@@ -1276,6 +1276,7 @@
           <span class="row-inline" style="gap:6px;font-weight:400;font-size:12px;">
             <span class="muted">当前 IP：<code id="ig-your-ip">-</code></span>
             <button id="ig-wl-self-btn" class="btn-sm" onclick="whitelistCurrentIp()">➕ 加当前 IP 进白名单</button>
+            <button id="ig-sync-st-btn" class="btn-sm" onclick="doSyncStalwartBlocklist()" title="与 Stalwart 邮件端口(25/465/587/993)双向同步黑名单">📧 同步邮件端口</button>
             <button class="btn-sm" onclick="loadIpGuard()">🔄 刷新</button>
           </span>
         </h3>
@@ -1292,35 +1293,39 @@
           <a class="subtab" data-igsub="logs" href="javascript:void(0)" onclick="switchIpGuardSubtab('logs')">📜 访问与安全日志</a>
         </div>
 
-        <!-- Subtab 1: Bans (Filter Bar + Scrollable Table) -->
+        <!-- Subtab 1: Bans (Filter Bar + Bulk Ops + Scrollable Table) -->
         <div id="igsub-bans">
           <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
-            <input id="ig-ban-flt-q" placeholder="搜索 IP / 网段 / 原因" style="flex:1;min-width:160px;max-width:240px;" oninput="renderIpGuardBans()" />
-            <select id="ig-ban-flt-status" style="width:auto;min-width:105px;" onchange="renderIpGuardBans()">
+            <input id="ig-ban-flt-q" placeholder="搜索 IP / 网段 / 原因" style="flex:1;min-width:150px;max-width:220px;" oninput="renderIpGuardBans()" />
+            <select id="ig-ban-flt-status" style="width:auto;min-width:98px;" onchange="renderIpGuardBans()">
               <option value="">全部状态</option>
               <option value="active">生效中</option>
               <option value="expired">已过期</option>
             </select>
-            <select id="ig-ban-flt-source" style="width:auto;min-width:105px;" onchange="renderIpGuardBans()">
+            <select id="ig-ban-flt-source" style="width:auto;min-width:98px;" onchange="renderIpGuardBans()">
               <option value="">全部来源</option>
               <option value="manual">手动封禁</option>
               <option value="auto">自动封禁</option>
+              <option value="stalwart">邮件端口</option>
             </select>
-            <select id="ig-ban-flt-dur" style="width:auto;min-width:105px;" onchange="renderIpGuardBans()">
+            <select id="ig-ban-flt-dur" style="width:auto;min-width:98px;" onchange="renderIpGuardBans()">
               <option value="">全部时长</option>
               <option value="permanent">永久封禁</option>
               <option value="temporary">限时封禁</option>
             </select>
-            <div class="row-inline" style="gap:6px;margin-left:auto;">
+            <div class="row-inline" style="gap:6px;margin-left:auto;flex-wrap:wrap;">
+              <button id="ig-ban-batch-btn" class="btn-danger btn-sm hidden" onclick="doBatchUnbanSelected()">🗑️ 批量解封</button>
               <button class="btn-danger btn-sm" onclick="openManualBanModal()">➕ 手动封禁</button>
+              <button class="btn-sm" onclick="openImportBansModal()">📥 导入</button>
+              <button class="btn-sm" onclick="doExportBans()">📤 导出</button>
               <button class="btn-sm" onclick="doClearExpiredBans()">🧹 清已过期</button>
               <button class="btn-sm" onclick="doClearAutoBans()">🧹 清自动封禁</button>
             </div>
           </div>
           <div class="scroll-table tall">
             <table>
-              <thead><tr><th>封禁 IP / 网段</th><th>来源</th><th>触发规则与原因</th><th>已拦截</th><th>状态 / 剩余</th><th style="text-align:right;">操作</th></tr></thead>
-              <tbody id="ig-bans-tbody"><tr><td colspan="6" class="muted">加载中...</td></tr></tbody>
+              <thead><tr><th style="width:34px;"><input id="ig-ban-chk-all" type="checkbox" style="width:auto;" onchange="toggleSelectAllBans(this.checked)" /></th><th>封禁 IP / 网段</th><th>来源</th><th>触发规则与原因</th><th>已拦截</th><th>状态 / 剩余</th><th style="text-align:right;">操作</th></tr></thead>
+              <tbody id="ig-bans-tbody"><tr><td colspan="7" class="muted">加载中...</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -1350,27 +1355,52 @@
           </div>
         </div>
 
-        <!-- Subtab 4: Custom Auto-Ban Rules (Scrollable Table) -->
+        <!-- Subtab 4: Custom Auto-Ban Rules & Advanced Engine Config -->
         <div id="igsub-rules" class="hidden">
-          <div class="row-inline" style="gap:16px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;">
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
-              <input id="ig-cfg-enabled" type="checkbox" style="width:auto;" /> <strong>开启自动封禁引擎</strong>
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
-              <input id="ig-cfg-log-all" type="checkbox" style="width:auto;" /> 记录全部 HTTP 访问日志（取消则仅记异常/拦截）
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
-              <input id="ig-cfg-lo" type="checkbox" style="width:auto;" /> 豁免本机回环 (127.0.0.1 / ::1)
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
-              保留天数 <input id="ig-cfg-days" type="number" min="1" max="365" style="width:68px;padding:4px 6px;" />
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
-              最大条数 <input id="ig-cfg-rows" type="number" min="500" max="50000" step="500" style="width:82px;padding:4px 6px;" />
-            </label>
+          <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:#fafbfd;">
+            <div class="row-inline" style="gap:14px;flex-wrap:wrap;">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+                <input id="ig-cfg-enabled" type="checkbox" style="width:auto;" /> <strong>开启自动封禁</strong>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+                <input id="ig-cfg-log-all" type="checkbox" style="width:auto;" /> 记录全部 HTTP 日志（异步批量落盘）
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+                <input id="ig-cfg-priv" type="checkbox" style="width:auto;" /> 豁免回环与 Docker/内网反代网段
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+                <input id="ig-cfg-stalwart" type="checkbox" style="width:auto;" /> 联动 Stalwart 邮件端口 (25/465/587/993)
+              </label>
+            </div>
+            <div class="row-inline" style="gap:12px;flex-wrap:wrap;padding-top:8px;border-top:1px dashed #e2e8f0;font-size:12.5px;">
+              <label style="display:inline-flex;align-items:center;gap:6px;">
+                <span>客户端 IP 来源</span>
+                <select id="ig-cfg-ipmode" style="width:auto;padding:4px 8px;font-size:12.5px;" onchange="document.getElementById('ig-cfg-proxies-wrap').classList.toggle('hidden', this.value==='direct')">
+                  <option value="direct">直连模式（忽略 XFF，防伪造）</option>
+                  <option value="proxy">反向代理（Nginx / OpenResty / Caddy）</option>
+                  <option value="cloudflare">Cloudflare 代理（CF-Connecting-IP）</option>
+                </select>
+              </label>
+              <label id="ig-cfg-proxies-wrap" class="hidden" style="display:inline-flex;align-items:center;gap:6px;flex:1;min-width:220px;">
+                <span>信任反代网段</span>
+                <input id="ig-cfg-proxies" style="padding:4px 8px;font-size:12px;" placeholder="127.0.0.1,::1,172.16.0.0/12" />
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                <input id="ig-cfg-esc" type="checkbox" style="width:auto;" /> 再犯阶梯升级（2次×4，3次永久）
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input id="ig-cfg-sub-en" type="checkbox" style="width:auto;" /> 同 /24 联防：满
+                <input id="ig-cfg-sub-thr" type="number" min="2" max="50" style="width:52px;padding:3px 6px;font-size:12px;" /> 个IP封
+                <input id="ig-cfg-sub-min" type="number" min="0" max="525600" style="width:68px;padding:3px 6px;font-size:12px;" /> 分(0永久)
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;">
+                日志保留 <input id="ig-cfg-days" type="number" min="1" max="365" style="width:58px;padding:3px 6px;font-size:12px;" /> 天 /
+                <input id="ig-cfg-rows" type="number" min="500" max="50000" step="500" style="width:74px;padding:3px 6px;font-size:12px;" /> 条
+              </label>
+            </div>
           </div>
           <div class="muted" style="font-size:12px;margin-bottom:10px;">
-            每条规则均支持自定义「触发条件、可选路径前缀、统计时间窗口(秒)、触发次数阈值、封禁时长(分钟，填 <code>0</code> 表示永久封禁)」。修改后点击下方「保存规则与配置」即时生效。
+            支持敏感路径蜜罐、UA 扫描器关键词（用 <code>|</code> 分隔，<code>&lt;empty&gt;</code> 匹配空 UA）、登录/2FA/401/404/429/CC 防护；封禁时长填 <code>0</code> 表示永久。修改后点击下方「保存规则与配置」即时生效。
           </div>
           <div class="scroll-table" style="margin-bottom:12px;">
             <table>
@@ -1378,8 +1408,8 @@
                 <tr>
                   <th style="width:46px;">启用</th>
                   <th style="min-width:140px;">规则名称</th>
-                  <th style="min-width:150px;">触发事件</th>
-                  <th style="min-width:110px;">路径前缀(可选)</th>
+                  <th style="min-width:165px;">触发事件</th>
+                  <th style="min-width:140px;">路径前缀 / UA关键词</th>
                   <th style="width:82px;">时间窗(秒)</th>
                   <th style="width:76px;">阈值(次)</th>
                   <th style="width:94px;">封禁(分,0永久)</th>
@@ -1391,6 +1421,7 @@
           </div>
           <div class="row-inline" style="gap:8px;flex-wrap:wrap;">
             <button class="btn-sm" onclick="addIpGuardRuleRow()">➕ 新增自定义规则</button>
+            <button class="btn-sm" onclick="appendRecommendedIpRules()" title="不覆盖现有规则，仅补全蜜罐/UA扫描器等新增默认规则">✨ 补全推荐规则</button>
             <button class="btn-primary btn-sm" onclick="saveIpGuardConfig()">💾 保存规则与配置</button>
             <button class="btn-sm" onclick="resetIpGuardRules()">↩️ 恢复默认规则</button>
           </div>
@@ -1399,14 +1430,15 @@
         <!-- Subtab 5: IP Access & Audit Logs (Scrollable Table) -->
         <div id="igsub-logs" class="hidden">
           <div class="row-inline" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-            <input id="ig-log-ip" placeholder="按 IP 筛选" style="max-width:150px;" onkeydown="if(event.key==='Enter')loadIpGuardLogs(1)" />
+            <input id="ig-log-ip" placeholder="按 IP / 网段筛选" style="max-width:155px;" onkeydown="if(event.key==='Enter')loadIpGuardLogs(1)" />
             <select id="ig-log-event" style="max-width:165px;" onchange="loadIpGuardLogs(1)">
               <option value="">全部事件类型</option>
               <option value="access">正常访问 (access)</option>
+              <option value="probe_trap">敏感路径蜜罐 (probe_trap)</option>
               <option value="auth_fail">登录失败 (auth_fail)</option>
               <option value="2fa_fail">2FA 失败 (2fa_fail)</option>
               <option value="api_unauth">API 未授权 (api_unauth)</option>
-              <option value="scan_404">404 / 敏感扫描</option>
+              <option value="scan_404">404 路径扫描</option>
               <option value="rate_limited">触发限流 (429)</option>
               <option value="banned_block">封禁拦截</option>
               <option value="auto_ban">触发自动封禁</option>
@@ -1832,6 +1864,42 @@
     <div class="row-inline" style="justify-content:flex-end;">
       <button onclick="closeModal('manual-ban-modal')">取消</button>
       <button class="btn-danger" onclick="doManualBanIp()">🚫 立即封禁</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: BATCH IMPORT BANS -->
+<div id="import-bans-modal" class="modal-mask hidden" onclick="if(event.target===this)closeModal('import-bans-modal')">
+  <div class="modal modal-sm" style="max-width:500px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <h3 style="margin:0;">📥 批量导入 IP / CIDR 黑名单</h3>
+      <button class="btn-sm" onclick="closeModal('import-bans-modal')">✕</button>
+    </div>
+    <div class="muted" style="margin-bottom:10px;font-size:12px;">
+      每行一个 IP 或 CIDR 网段（支持 <code>#</code> 注释与逗号分隔）。系统会自动跳过当前管理 IP、白名单与受保护内网网段。
+    </div>
+    <div class="field" style="margin-bottom:12px;">
+      <textarea id="ig-imp-text" rows="7" placeholder="1.2.3.4&#10;5.6.7.0/24  # 扫描网段"></textarea>
+    </div>
+    <div class="grid-2" style="margin-bottom:14px;">
+      <div class="field" style="margin:0;">
+        <span style="display:block;font-size:12.5px;font-weight:600;color:#334155;margin-bottom:6px;">封禁时长</span>
+        <select id="ig-imp-dur">
+          <option value="0" selected>永久封禁</option>
+          <option value="60">1 小时</option>
+          <option value="1440">24 小时</option>
+          <option value="10080">7 天</option>
+          <option value="43200">30 天</option>
+        </select>
+      </div>
+      <div class="field" style="margin:0;">
+        <span style="display:block;font-size:12.5px;font-weight:600;color:#334155;margin-bottom:6px;">统一备注原因</span>
+        <input id="ig-imp-reason" value="批量导入封禁" />
+      </div>
+    </div>
+    <div class="row-inline" style="justify-content:flex-end;">
+      <button onclick="closeModal('import-bans-modal')">取消</button>
+      <button class="btn-danger" id="btn-do-imp-bans" onclick="doImportBans()">📥 开始导入</button>
     </div>
   </div>
 </div>
@@ -4007,10 +4075,12 @@ async function delToken(id) { await api(`/api/tokens/${encodeURIComponent(id)}`,
 
 /* ---------- IP Access Log & Auto-Ban Firewall ---------- */
 const IG_TRIGGER_OPTS = [
+  ['probe_trap', '敏感路径蜜罐 (秒封)'],
+  ['ua_match', '扫描器 User-Agent (|分隔)'],
   ['auth_fail', '登录密码失败 (auth_fail)'],
   ['2fa_fail', '2FA 验证失败 (2fa_fail)'],
   ['api_unauth', 'API/MCP 未授权 (401)'],
-  ['scan_404', '404 / 敏感路径扫描'],
+  ['scan_404', '普通 404 路径扫描'],
   ['rate_limited', '触发接口限流 (429)'],
   ['http_4xx', '任意 4xx 异常请求'],
   ['any_request', '任意高频请求 (CC防护)'],
@@ -4019,6 +4089,7 @@ const IG_TRIGGER_OPTS = [
 
 const IG_EVENT_LABELS = {
   access: ['正常访问', 'badge'],
+  probe_trap: ['蜜罐探测', 'badge-err'],
   auth_fail: ['登录失败', 'badge-warn'],
   '2fa_fail': ['2FA失败', 'badge-warn'],
   api_unauth: ['API未授权', 'badge-warn'],
@@ -4077,9 +4148,13 @@ async function loadIpGuard() {
     const st = r.stats || {};
     const cfg = r.config || {};
     const activeCnt = Number(r.active_ban_count ?? (r.bans || []).filter(b => b.is_active !== false).length);
+    const stCnt = Number(r.stalwart_blocked_count ?? -1);
+    const ipModeMap = { direct: '直连模式', proxy: '反代模式', cloudflare: 'CF 代理' };
     document.getElementById('ig-stats-bar').innerHTML = `
       <span class="badge ${cfg.enabled ? 'badge-ok' : 'badge-warn'}">${cfg.enabled ? '🟢 自动封禁运行中' : '⏸️ 自动封禁已暂停'}</span>
+      <span class="badge badge-blue">🌐 ${ipModeMap[cfg.client_ip_mode || 'direct'] || '直连模式'}</span>
       <span class="badge ${activeCnt ? 'badge-err' : ''}">🚫 生效封禁：${activeCnt}</span>
+      ${stCnt >= 0 ? `<span class="badge badge-purple">📧 邮件端口封禁：${stCnt}</span>` : ''}
       <span class="badge">📊 24h 访问：${st.total_24h || 0}</span>
       <span class="badge ${(st.suspicious_24h||0) ? 'badge-warn' : ''}">⚠️ 24h 异常：${st.suspicious_24h || 0}</span>
       <span class="badge ${(st.blocked_24h||0) ? 'badge-err' : ''}">🛡️ 24h 拦截/封禁：${st.blocked_24h || 0}</span>
@@ -4087,6 +4162,11 @@ async function loadIpGuard() {
 
     // Bans table (active + expired history, client-side real-time filter)
     S.igBans = r.bans || [];
+    if (!S.igSelectedBans) S.igSelectedBans = new Set();
+    const existingSet = new Set(S.igBans.map(x => x.ip));
+    for (const k of Array.from(S.igSelectedBans)) {
+      if (!existingSet.has(k)) S.igSelectedBans.delete(k);
+    }
     renderIpGuardBans();
 
     // Whitelist table
@@ -4097,7 +4177,7 @@ async function loadIpGuard() {
           <td style="font-size:12px;">${esc(w.note || '-')}</td>
           <td style="text-align:right;white-space:nowrap;"><button class="btn-danger btn-sm" onclick="doDelWhitelist('${esc(w.ip)}')">移除</button></td>
         </tr>`).join('')
-      : '<tr><td colspan="3" class="muted">暂无自定义白名单（回环地址默认豁免）</td></tr>';
+      : '<tr><td colspan="3" class="muted">暂无自定义白名单（回环与受保护内网网段默认豁免）</td></tr>';
 
     // Top 24h IPs (with instant 已封禁 state)
     const tops = st.top_ips || [];
@@ -4124,7 +4204,19 @@ async function loadIpGuard() {
     // Populate config & rules editor
     document.getElementById('ig-cfg-enabled').checked = !!cfg.enabled;
     document.getElementById('ig-cfg-log-all').checked = !!cfg.log_all_requests;
-    document.getElementById('ig-cfg-lo').checked = cfg.trust_loopback_exempt !== false;
+    document.getElementById('ig-cfg-priv').checked = cfg.protect_private_ips !== false;
+    document.getElementById('ig-cfg-stalwart').checked = cfg.sync_stalwart_blocklist !== false;
+    const ipModeEl = document.getElementById('ig-cfg-ipmode');
+    if (ipModeEl) {
+      ipModeEl.value = cfg.client_ip_mode || 'direct';
+      document.getElementById('ig-cfg-proxies-wrap').classList.toggle('hidden', ipModeEl.value === 'direct');
+    }
+    const prxEl = document.getElementById('ig-cfg-proxies');
+    if (prxEl) prxEl.value = cfg.trusted_proxies || '127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16';
+    document.getElementById('ig-cfg-esc').checked = cfg.escalate_repeat_offenders !== false;
+    document.getElementById('ig-cfg-sub-en').checked = cfg.subnet_auto_ban_enabled !== false;
+    document.getElementById('ig-cfg-sub-thr').value = cfg.subnet_auto_ban_threshold || 3;
+    document.getElementById('ig-cfg-sub-min').value = cfg.subnet_auto_ban_minutes ?? 1440;
     document.getElementById('ig-cfg-days').value = cfg.log_retention_days || 30;
     document.getElementById('ig-cfg-rows').value = cfg.log_max_rows || 5000;
     S.igRules = (cfg.rules || []).map(x => ({ ...x }));
@@ -4144,7 +4236,7 @@ function renderIpGuardRules() {
         <td><input type="checkbox" class="ig-r-en" ${r.enabled ? 'checked' : ''} style="width:auto;" /></td>
         <td><input class="ig-r-name" value="${esc(r.name || '')}" placeholder="规则名称" /></td>
         <td><select class="ig-r-trig">${IG_TRIGGER_OPTS.map(([v, l]) => `<option value="${v}" ${r.trigger===v?'selected':''}>${l}</option>`).join('')}</select></td>
-        <td><input class="ig-r-path" value="${esc(r.path_prefix || '')}" placeholder="如 /api/public/" /></td>
+        <td><input class="ig-r-path" value="${esc(r.path_prefix || '')}" placeholder="${r.trigger==='ua_match'?'关键词用|分隔':'如 /api/public/'}" /></td>
         <td><input class="ig-r-win" type="number" min="5" max="86400" value="${Number(r.window_sec || 60)}" /></td>
         <td><input class="ig-r-thr" type="number" min="1" max="100000" value="${Number(r.threshold || 5)}" /></td>
         <td><input class="ig-r-ban" type="number" min="0" max="525600" value="${Number(r.ban_minutes ?? 60)}" /></td>
@@ -4196,15 +4288,46 @@ async function saveIpGuardConfig() {
     const payload = {
       enabled: !!document.getElementById('ig-cfg-enabled').checked,
       log_all_requests: !!document.getElementById('ig-cfg-log-all').checked,
-      trust_loopback_exempt: !!document.getElementById('ig-cfg-lo').checked,
+      trust_loopback_exempt: !!document.getElementById('ig-cfg-priv').checked,
+      protect_private_ips: !!document.getElementById('ig-cfg-priv').checked,
+      sync_stalwart_blocklist: !!document.getElementById('ig-cfg-stalwart').checked,
+      client_ip_mode: document.getElementById('ig-cfg-ipmode').value || 'direct',
+      trusted_proxies: (document.getElementById('ig-cfg-proxies')?.value || '').trim(),
+      escalate_repeat_offenders: !!document.getElementById('ig-cfg-esc').checked,
+      subnet_auto_ban_enabled: !!document.getElementById('ig-cfg-sub-en').checked,
+      subnet_auto_ban_threshold: Number(document.getElementById('ig-cfg-sub-thr').value || 3),
+      subnet_auto_ban_minutes: Number(document.getElementById('ig-cfg-sub-min').value ?? 1440),
       log_retention_days: Number(document.getElementById('ig-cfg-days').value || 30),
       log_max_rows: Number(document.getElementById('ig-cfg-rows').value || 5000),
       rules: collectIpGuardRulesFromDom(),
     };
     await api('/api/security/ip-guard/config', { method: 'PUT', body: JSON.stringify(payload) });
-    toast('自动封禁规则与日志配置已保存生效');
+    toast('防火墙引擎与规则配置已保存生效');
     loadIpGuard();
   } catch (e) { toast(e.message, 'err'); }
+}
+
+async function appendRecommendedIpRules() {
+  try {
+    const r = await api('/api/security/ip-guard/config/append-recommended', { method: 'POST' });
+    toast(r.added > 0 ? `已补全 ${r.added} 条新推荐规则（保留了你原有的自定义规则）` : '当前已包含全部推荐规则，无需重复添加');
+    loadIpGuard();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function doSyncStalwartBlocklist() {
+  const btn = document.getElementById('ig-sync-st-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '同步中...'; }
+  try {
+    const r = await api('/api/security/ip-guard/sync-stalwart', { method: 'POST' });
+    if (!r.ok) {
+      toast(r.error || '同步失败', 'err');
+    } else {
+      toast(`邮件端口双向同步完成：推送 ${r.pushed} 条至邮件端口，拉取 ${r.pulled} 条至面板（邮件端共 ${r.stalwart_total} 条）`);
+      loadIpGuard();
+    }
+  } catch (e) { toast(e.message, 'err'); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '📧 同步邮件端口'; } }
 }
 
 async function resetIpGuardRules() {
@@ -4216,8 +4339,79 @@ async function resetIpGuardRules() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+function _updateBatchBanBtn() {
+  const btn = document.getElementById('ig-ban-batch-btn');
+  const cnt = S.igSelectedBans ? S.igSelectedBans.size : 0;
+  if (!btn) return;
+  btn.classList.toggle('hidden', cnt === 0);
+  btn.textContent = `🗑️ 批量解封 (${cnt})`;
+}
+
+function toggleSelectBan(ip, checked) {
+  if (!S.igSelectedBans) S.igSelectedBans = new Set();
+  if (checked) S.igSelectedBans.add(ip);
+  else S.igSelectedBans.delete(ip);
+  _updateBatchBanBtn();
+}
+
+function toggleSelectAllBans(checked) {
+  if (!S.igSelectedBans) S.igSelectedBans = new Set();
+  const visible = S.igFilteredBans || [];
+  if (checked) visible.forEach(b => S.igSelectedBans.add(b.ip));
+  else visible.forEach(b => S.igSelectedBans.delete(b.ip));
+  renderIpGuardBans();
+}
+
+async function doBatchUnbanSelected() {
+  const ips = Array.from(S.igSelectedBans || []);
+  if (!ips.length) return;
+  if (!(await wmConfirm(`确认批量解封/删除选中的 ${ips.length} 条 IP 记录吗？（同时会从邮件端口解除）`, { title: '批量解封', danger: true, okText: '确认解封' }))) return;
+  try {
+    const r = await api('/api/security/ip-guard/bans/batch-unban', { method: 'POST', body: JSON.stringify({ ips }) });
+    S.igSelectedBans.clear();
+    toast(`已批量解封 ${r.removed_count || 0} 条记录`);
+    loadIpGuard();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function openImportBansModal() {
+  const txt = document.getElementById('ig-imp-text');
+  const dur = document.getElementById('ig-imp-dur');
+  const rsn = document.getElementById('ig-imp-reason');
+  if (txt) txt.value = '';
+  if (dur) dur.value = '0';
+  if (rsn) rsn.value = '批量导入封禁';
+  document.getElementById('import-bans-modal').classList.remove('hidden');
+  if (txt) setTimeout(() => txt.focus(), 30);
+}
+
+async function doImportBans() {
+  const text = (document.getElementById('ig-imp-text')?.value || '').trim();
+  if (!text) return toast('请粘贴至少一条 IP 或 CIDR 网段', 'err');
+  const ban_minutes = Number(document.getElementById('ig-imp-dur')?.value || 0);
+  const reason = (document.getElementById('ig-imp-reason')?.value || '').trim() || '批量导入封禁';
+  const btn = document.getElementById('btn-do-imp-bans');
+  if (btn) { btn.disabled = true; btn.textContent = '导入中...'; }
+  try {
+    const r = await api('/api/security/ip-guard/bans/import', {
+      method: 'POST',
+      body: JSON.stringify({ text, ban_minutes, reason }),
+    });
+    const sk = (r.skipped || []).length;
+    toast(`成功导入 ${r.imported_count || 0} 条封禁${sk ? `，跳过 ${sk} 条` : ''}`);
+    closeModal('import-bans-modal');
+    loadIpGuard();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '📥 开始导入'; } }
+}
+
+function doExportBans() {
+  window.open('/api/security/ip-guard/bans/export?active_only=true', '_blank');
+}
+
 function renderIpGuardBans() {
   const allBans = S.igBans || [];
+  if (!S.igSelectedBans) S.igSelectedBans = new Set();
   const q = (document.getElementById('ig-ban-flt-q')?.value || '').trim().toLowerCase();
   const stFlt = (document.getElementById('ig-ban-flt-status')?.value || '').trim();
   const srcFlt = (document.getElementById('ig-ban-flt-source')?.value || '').trim();
@@ -4237,17 +4431,30 @@ function renderIpGuardBans() {
     }
     return true;
   });
+  S.igFilteredBans = list;
+
+  const chkAll = document.getElementById('ig-ban-chk-all');
+  if (chkAll) {
+    chkAll.checked = list.length > 0 && list.every(b => S.igSelectedBans.has(b.ip));
+  }
+  _updateBatchBanBtn();
 
   const tb = document.getElementById('ig-bans-tbody');
   if (!tb) return;
   if (!list.length) {
     const msg = allBans.length ? '暂无符合当前筛选条件的封禁记录' : '当前没有封禁记录';
-    tb.innerHTML = `<tr><td colspan="6" class="muted">${msg}</td></tr>`;
+    tb.innerHTML = `<tr><td colspan="7" class="muted">${msg}</td></tr>`;
     return;
   }
-  tb.innerHTML = list.map(b => `<tr style="${b.is_active === false ? 'opacity:.6;' : ''}">
+  tb.innerHTML = list.map(b => {
+    const srcMeta = b.source === 'auto'
+      ? ['badge-warn', '自动']
+      : (b.source === 'stalwart' ? ['badge-purple', '邮件端口'] : ['badge-err', '手动']);
+    const checked = S.igSelectedBans.has(b.ip) ? 'checked' : '';
+    return `<tr style="${b.is_active === false ? 'opacity:.6;' : ''}">
+      <td><input type="checkbox" style="width:auto;" ${checked} onchange="toggleSelectBan('${esc(b.ip)}', this.checked)" /></td>
       <td style="white-space:nowrap;"><a href="javascript:void(0)" onclick="filterLogsByIp('${esc(b.ip)}')" style="color:var(--primary);text-decoration:none;" title="查看该 IP 访问日志"><code>${esc(b.ip)}</code></a></td>
-      <td style="white-space:nowrap;"><span class="badge ${b.source==='auto'?'badge-warn':'badge-err'}">${b.source==='auto'?'自动':'手动'}</span></td>
+      <td style="white-space:nowrap;"><span class="badge ${srcMeta[0]}">${srcMeta[1]}</span></td>
       <td style="font-size:12px;">${esc(b.reason || b.rule_name || '-')}</td>
       <td style="white-space:nowrap;">${Number(b.hit_count || 0)}</td>
       <td style="white-space:nowrap;font-size:12px;">${fmtRemaining(b.remaining_sec, b.is_active)}</td>
@@ -4255,7 +4462,8 @@ function renderIpGuardBans() {
         <button class="btn-sm" onclick="filterLogsByIp('${esc(b.ip)}')">查日志</button>
         <button class="btn-sm" onclick="doUnbanIp('${esc(b.ip)}')">${b.is_active === false ? '删除' : '解封'}</button>
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 }
 
 function openManualBanModal() {
