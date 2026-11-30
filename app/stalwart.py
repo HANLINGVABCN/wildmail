@@ -1025,14 +1025,9 @@ class StalwartClient:
                             "htmlBody",
                             "bodyValues",
                             "attachments",
+                            "headers",
                             "header:Delivered-To:asText",
-                            "header:X-Original-To:asText",
-                            "header:Return-Path:asText",
                             "header:Authentication-Results:asText",
-                            "header:Received-SPF:asText",
-                            "header:DKIM-Signature:asText",
-                            "header:User-Agent:asText",
-                            "header:X-Mailer:asText",
                         ],
                     },
                     "g0",
@@ -1046,6 +1041,28 @@ class StalwartClient:
         if not items:
             raise StalwartError("邮件不存在")
         msg = items[0]
+        # Extract extra standard headers safely from RFC 8621 `headers` list
+        # (avoids invalidArguments on restricted header:Return-Path:asText forms)
+        hdr_map: dict[str, str] = {}
+        for h in msg.pop("headers", None) or []:
+            hname = (h.get("name") or "").strip().lower()
+            hval = (h.get("value") or "").strip()
+            if hname and hval and hname not in hdr_map:
+                hdr_map[hname] = hval
+        for hdr_key, out_key in [
+            ("x-original-to", "header:X-Original-To:asText"),
+            ("return-path", "header:Return-Path:asText"),
+            ("received-spf", "header:Received-SPF:asText"),
+            ("dkim-signature", "header:DKIM-Signature:asText"),
+            ("user-agent", "header:User-Agent:asText"),
+            ("x-mailer", "header:X-Mailer:asText"),
+        ]:
+            if hdr_key in hdr_map and not msg.get(out_key):
+                msg[out_key] = hdr_map[hdr_key]
+        if not msg.get("header:Delivered-To:asText") and "delivered-to" in hdr_map:
+            msg["header:Delivered-To:asText"] = hdr_map["delivered-to"]
+        if not msg.get("header:Authentication-Results:asText") and "authentication-results" in hdr_map:
+            msg["header:Authentication-Results:asText"] = hdr_map["authentication-results"]
         # Auto mark as seen (unless caller requested peek mode)
         if mark_seen and not msg.get("keywords", {}).get("$seen"):
             try:
