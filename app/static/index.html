@@ -1472,6 +1472,22 @@
           <div class="card"><h3>🔒 全站已签发 TLS 证书</h3><div id="tls-status-box" class="table-wrap muted">加载中...</div></div>
           <div class="card"><h3>📱 手机 / 电脑邮件客户端连接参数</h3><div id="client-guide-box" class="table-wrap muted">请先添加一个域名。</div></div>
         </div>
+        <div class="card" style="margin-top:16px;">
+          <h3>
+            <span>🌐 网页入口域名锁定（隐藏邮局主机名 / 屏蔽直连 IP）</span>
+            <span id="wa-status-badge" class="badge badge-gray">加载中...</span>
+          </h3>
+          <div class="muted" style="margin-bottom:12px;font-size:12.5px;line-height:1.6;">
+            开启后，<strong>只有下方填写的域名</strong>能打开网页邮箱和管理后台；通过邮局主机名（如 <code>mx.example.com</code>）或直接用 IP 访问都会自动返回空白 <code>404</code>，同时 <code>/.well-known/acme-challenge/</code> 证书验证通道始终自动放行，无需手动改反代。
+          </div>
+          <div class="row-inline" style="gap:8px;flex-wrap:wrap;align-items:center;">
+            <span class="muted" style="font-size:12px;">当前访问域名：<code id="wa-cur-host">-</code></span>
+            <input id="wa-allowed-hosts" placeholder="例如 mail.example.com（多个用逗号隔开，留空不限制）" style="flex:1;min-width:220px;" />
+            <button class="btn-primary btn-sm" onclick="lockWebToCurrentHost()">🔒 一键仅允许当前域名</button>
+            <button class="btn-sm" onclick="saveWebAccessHosts()">💾 保存</button>
+            <button class="btn-sm" onclick="clearWebAccessHosts()">🔓 取消限制</button>
+          </div>
+        </div>
       </div>
 
       <!-- Sec Subtab 4: AI / MCP & API -->
@@ -3677,8 +3693,10 @@ function renderDomainDetailTLS() {
       <tr><th>到期时间</th><td><strong>${esc(cert.not_after || '-')}</strong>（到期前自动续期）</td></tr>
     </table>`;
   } else {
+    const cfReady = Boolean(S.status && S.status.cf_configured);
     box.innerHTML = `<div style="padding:14px;background:var(--warn-soft);border:1px solid #fde68a;border-radius:10px;color:#92400e;">
       当前邮局主机 <code>${esc(d.mail_hostname)}</code> 尚未签发 TLS 证书，点击下方按钮即可通过 Let's Encrypt 自动签发。
+      ${cfReady ? '<div style="margin-top:6px;color:#065f46;"><strong>☁️ 已检测到 Cloudflare 凭证</strong>：将自动优先走 <strong>DNS-01 验证</strong>，无需 80 端口、无需给邮局主机名配反代，也绝不暴露网页。</div>' : ''}
     </div>`;
   }
 }
@@ -3697,9 +3715,19 @@ async function enableCurrentDomainTLS() {
   const dom = S.selectedDomain; if (!dom) return;
   const btn = document.getElementById('btn-dd-tls'); btn.disabled = true; btn.textContent = '申请中...';
   try {
-    await api(`/api/domains/${encodeURIComponent(dom)}/tls/enable`, { method: 'POST' });
-    toast('已触发 Let\'s Encrypt 自动签发，约 10 秒后自动刷新证书状态', 'info');
-    setTimeout(() => refreshDomainDetailTLS(), 9000);
+    const r = await api(`/api/domains/${encodeURIComponent(dom)}/tls/enable`, {
+      method: 'POST',
+      body: JSON.stringify({ mode: 'auto' }),
+    });
+    const isDns = r && r.acme && r.acme.challenge_type === 'Dns01';
+    toast(
+      isDns
+        ? '已触发 Let\'s Encrypt DNS-01（Cloudflare 免反代）自动签发，约 15~30 秒后自动刷新状态'
+        : '已触发 Let\'s Encrypt HTTP-01 自动签发，约 10 秒后自动刷新证书状态',
+      'info'
+    );
+    setTimeout(() => refreshDomainDetailTLS(), isDns ? 15000 : 9000);
+    if (isDns) setTimeout(() => refreshDomainDetailTLS(), 32000);
   } catch (e) { toast(e.message, 'err'); }
   finally { btn.disabled = false; btn.textContent = '🔒 通过 Let\'s Encrypt 一键申请 / 续期证书'; }
 }
@@ -4054,6 +4082,44 @@ function switchSecSubtab(sub) {
     if (el) el.classList.toggle('hidden', k !== sub);
   });
   if (sub === 'firewall') loadIpGuard();
+  if (sub === 'tls') loadWebAccessConfig();
+}
+
+async function loadWebAccessConfig() {
+  try {
+    const r = await api('/api/security/web-access');
+    S.webAccess = r;
+    const curEl = document.getElementById('wa-cur-host');
+    const inpEl = document.getElementById('wa-allowed-hosts');
+    const bdgEl = document.getElementById('wa-status-badge');
+    if (curEl) curEl.textContent = r.current_host || location.hostname || '-';
+    const list = r.allowed_hosts || [];
+    if (inpEl) inpEl.value = list.join(', ');
+    if (bdgEl) {
+      bdgEl.className = list.length ? 'badge badge-ok' : 'badge badge-gray';
+      bdgEl.textContent = list.length ? `🔒 已锁定（仅 ${list.length} 个域名可进网页）` : '🔓 当前不限制访问域名';
+    }
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function saveWebAccessHosts(overrideVal) {
+  const val = overrideVal !== undefined ? overrideVal : (document.getElementById('wa-allowed-hosts')?.value || '').trim();
+  try {
+    const r = await api('/api/security/web-access', { method: 'PUT', body: JSON.stringify({ allowed_hosts: val }) });
+    const list = r.allowed_hosts || [];
+    toast(list.length ? `已锁定网页入口域名：${list.join(', ')}` : '已取消网页访问域名限制');
+    loadWebAccessConfig();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function lockWebToCurrentHost() {
+  const cur = (S.webAccess && S.webAccess.current_host) || location.hostname || '';
+  if (!cur) return toast('未识别到当前访问域名', 'err');
+  saveWebAccessHosts(cur);
+}
+
+function clearWebAccessHosts() {
+  saveWebAccessHosts('');
 }
 
 function switchAiSubtab(sub) {

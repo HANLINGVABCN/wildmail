@@ -282,20 +282,96 @@ class StalwartClient:
             )
         return out
 
-    async def enable_acme_tls_for_domain(
-        self, domain_id: str, mail_hostname: str, contact_email: str
-    ) -> dict[str, Any]:
-        """Configure Stalwart native Let's Encrypt HTTP-01 ACME provider and bind it to the domain."""
+    async def ensure_cloudflare_dns_server(self, cf_api_token: str) -> str:
+        """Create or update Stalwart native Cloudflare x:DnsServer for ACME DNS-01 validation."""
+        tok = (cf_api_token or "").strip()
+        if not tok:
+            raise StalwartError("缺少 Cloudflare API Token")
         acct = await self.get_mgmt_account_id()
+        res = await self.jmap_call([["x:DnsServer/get", {"accountId": acct, "ids": None}, "ds0"]])
+        servers = res["methodResponses"][0][1].get("list", [])
+        existing = next(
+            (s for s in servers if s.get("@type") == "Cloudflare" and (s.get("description") or "").startswith("WildMail")),
+            None,
+        )
+        if not existing:
+            existing = next((s for s in servers if s.get("@type") == "Cloudflare"), None)
+
+        secret_obj = {"@type": "Value", "secret": tok}
+        if existing and existing.get("id"):
+            sid = existing["id"]
+            ures = await self.jmap_call(
+                [
+                    [
+                        "x:DnsServer/set",
+                        {
+                            "accountId": acct,
+                            "update": {
+                                sid: {
+                                    "description": "WildMail Cloudflare DNS",
+                                    "secret": secret_obj,
+                                }
+                            },
+                        },
+                        "ds1",
+                    ]
+                ]
+            )
+            ubody = ures["methodResponses"][0][1]
+            if ubody.get("notUpdated"):
+                raise StalwartError(f"更新 Cloudflare DNS 提供商失败: {ubody['notUpdated']}")
+            return sid
+
+        cres = await self.jmap_call(
+            [
+                [
+                    "x:DnsServer/set",
+                    {
+                        "accountId": acct,
+                        "create": {
+                            "cf0": {
+                                "@type": "Cloudflare",
+                                "description": "WildMail Cloudflare DNS",
+                                "secret": secret_obj,
+                            }
+                        },
+                    },
+                    "ds1",
+                ]
+            ]
+        )
+        cbody = cres["methodResponses"][0][1]
+        if cbody.get("notCreated"):
+            raise StalwartError(f"创建 Cloudflare DNS 提供商失败: {cbody['notCreated']}")
+        return cbody["created"]["cf0"]["id"]
+
+    async def enable_acme_tls_for_domain(
+        self,
+        domain_id: str,
+        mail_hostname: str,
+        contact_email: str,
+        cf_api_token: str = "",
+        challenge_mode: str = "auto",
+    ) -> dict[str, Any]:
+        """Configure Stalwart native Let's Encrypt ACME (prefer Cloudflare DNS-01 when CF API Token is available, else HTTP-01)."""
+        acct = await self.get_mgmt_account_id()
+        use_dns01 = (challenge_mode == "dns01") or (challenge_mode == "auto" and bool((cf_api_token or "").strip()))
+        target_challenge = "Dns01" if use_dns01 else "Http01"
+
+        dns_server_id = None
+        if use_dns01:
+            dns_server_id = await self.ensure_cloudflare_dns_server(cf_api_token)
+
         res = await self.jmap_call([["x:AcmeProvider/get", {"accountId": acct, "ids": None}, "ap0"]])
         providers = res["methodResponses"][0][1].get("list", [])
         acme_id = None
         for p in providers:
-            if p.get("challengeType") == "Http01":
+            if p.get("challengeType") == target_challenge:
                 acme_id = p["id"]
                 break
 
         if not acme_id:
+            desc = "WildMail Let's Encrypt DNS-01 (Cloudflare)" if use_dns01 else "WildMail Let's Encrypt HTTP-01"
             cres = await self.jmap_call(
                 [
                     [
@@ -304,9 +380,9 @@ class StalwartClient:
                             "accountId": acct,
                             "create": {
                                 "le0": {
-                                    "description": "WildMail Let's Encrypt HTTP-01",
+                                    "description": desc,
                                     "directory": "https://acme-v02.api.letsencrypt.org/directory",
-                                    "challengeType": "Http01",
+                                    "challengeType": target_challenge,
                                     "contact": {contact_email: True},
                                     "renewBefore": "R23",
                                 }
@@ -321,22 +397,27 @@ class StalwartClient:
                 raise StalwartError(f"创建 ACME 提供商失败: {body['notCreated']}")
             acme_id = body["created"]["le0"]["id"]
 
-        # Bind ACME provider to the domain with mail_hostname SAN
+        dom_patch: dict[str, Any] = {
+            "certificateManagement": {
+                "@type": "Automatic",
+                "acmeProviderId": acme_id,
+                "subjectAlternativeNames": {mail_hostname: True},
+            }
+        }
+        if use_dns01 and dns_server_id:
+            dom_patch["dnsManagement"] = {
+                "@type": "Automatic",
+                "dnsServerId": dns_server_id,
+            }
+
+        # Bind ACME provider (and Cloudflare DNS server for DNS-01) to the domain
         dres = await self.jmap_call(
             [
                 [
                     "x:Domain/set",
                     {
                         "accountId": acct,
-                        "update": {
-                            domain_id: {
-                                "certificateManagement": {
-                                    "@type": "Automatic",
-                                    "acmeProviderId": acme_id,
-                                    "subjectAlternativeNames": {mail_hostname: True},
-                                }
-                            }
-                        },
+                        "update": {domain_id: dom_patch},
                     },
                     "dom_tls",
                 ]
@@ -345,7 +426,13 @@ class StalwartClient:
         dbody = dres["methodResponses"][0][1]
         if dbody.get("notUpdated"):
             raise StalwartError(f"绑定域名自动证书失败: {dbody['notUpdated']}")
-        return {"ok": True, "acme_provider_id": acme_id, "san": mail_hostname}
+        return {
+            "ok": True,
+            "acme_provider_id": acme_id,
+            "challenge_type": target_challenge,
+            "dns_server_id": dns_server_id or "",
+            "san": mail_hostname,
+        }
 
     async def get_domain_dkim(self, domain_id: str, domain_name: str) -> dict[str, str]:
         """Retrieve active DKIM selector, algorithm, and DNS TXT value for a domain."""

@@ -47,6 +47,57 @@ app.include_router(build_ai_router(stalwart))
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+_WEB_ALLOWED_HOSTS_CACHE: Optional[set[str]] = None
+
+
+def _parse_host_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        items = raw
+    else:
+        items = re.split(r"[\s,;]+", str(raw or "").strip())
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        h = str(it or "").strip().lower()
+        if not h:
+            continue
+        h = re.sub(r"^https?://", "", h).split("/", 1)[0]
+        if h.startswith("[") and "]" in h:
+            h = h[1 : h.index("]")]
+        else:
+            h = h.split(":", 1)[0]
+        h = h.strip(".")
+        if h and h not in seen and re.match(r"^[a-z0-9._:-]{1,253}$", h):
+            seen.add(h)
+            out.append(h)
+    return out
+
+
+def _get_web_allowed_hosts() -> set[str]:
+    global _WEB_ALLOWED_HOSTS_CACHE
+    if _WEB_ALLOWED_HOSTS_CACHE is None:
+        try:
+            _WEB_ALLOWED_HOSTS_CACHE = set(_parse_host_list(db.get_setting("web_allowed_hosts", "")))
+        except Exception:
+            _WEB_ALLOWED_HOSTS_CACHE = set()
+    return _WEB_ALLOWED_HOSTS_CACHE
+
+
+def _set_web_allowed_hosts(hosts: list[str]) -> list[str]:
+    global _WEB_ALLOWED_HOSTS_CACHE
+    clean = _parse_host_list(hosts)
+    db.set_setting("web_allowed_hosts", ",".join(clean))
+    _WEB_ALLOWED_HOSTS_CACHE = set(clean)
+    return clean
+
+
+def _extract_request_host(request: Request) -> str:
+    raw = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+    if raw.startswith("[") and "]" in raw:
+        return raw[1 : raw.index("]")]
+    return raw.split(":", 1)[0].strip(".")
+
+
 def _apply_security_headers(response: Response) -> Response:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -63,7 +114,7 @@ async def security_headers_middleware(request: Request, call_next):
     method = request.method or "GET"
     ua = request.headers.get("user-agent", "")
 
-    # Always allow ACME HTTP-01 challenge so TLS renewal never breaks
+    # Always allow ACME HTTP-01 challenge on any Host so TLS issuance/renewal never breaks
     if not path.startswith("/.well-known/acme-challenge/"):
         ban = ip_guard.check_ban(client_ip)
         if ban:
@@ -81,6 +132,13 @@ async def security_headers_middleware(request: Request, call_next):
             return _apply_security_headers(
                 JSONResponse(status_code=403, content={"detail": "您的 IP 已被安全策略封禁，禁止访问"})
             )
+
+        # Optional Web Panel Hostname Lock (hides panel on MX mail hostname / direct IP while keeping ACME open)
+        allowed_hosts = _get_web_allowed_hosts()
+        if allowed_hosts:
+            req_host = _extract_request_host(request)
+            if req_host and req_host not in allowed_hosts and req_host not in ("127.0.0.1", "localhost", "::1"):
+                return _apply_security_headers(Response(status_code=404))
 
     response = await call_next(request)
     _apply_security_headers(response)
@@ -980,17 +1038,57 @@ async def api_ip_guard_clear_logs(sess: dict = Depends(_require_super_admin)) ->
     return {"ok": True, "cleared": cnt}
 
 
+class WebAccessReq(BaseModel):
+    allowed_hosts: str = ""
+
+
+@app.get("/api/security/web-access")
+async def api_get_web_access(request: Request, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "allowed_hosts": sorted(_get_web_allowed_hosts()),
+        "current_host": _extract_request_host(request),
+    }
+
+
+@app.put("/api/security/web-access")
+async def api_save_web_access(
+    req: WebAccessReq,
+    request: Request,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
+    hosts = _parse_host_list(req.allowed_hosts)
+    cur_host = _extract_request_host(request)
+    if hosts and cur_host and cur_host not in ("127.0.0.1", "localhost", "::1") and cur_host not in hosts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"为防止锁死自己，允许域名列表必须包含您当前正在访问的域名（{cur_host}），或清空以取消限制",
+        )
+    saved = _set_web_allowed_hosts(hosts)
+    return {"ok": True, "allowed_hosts": saved, "current_host": cur_host}
+
+
 @app.get("/api/tls/status")
 async def get_tls_status(sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
     try:
         certs = await stalwart.list_certificates()
-        return {"ok": True, "certificates": certs}
+        cf_mode = db.get_setting("cf_auth_mode", "token")
+        cf_dns01_ready = bool(cf_mode == "token" and db.get_secret_setting("cf_api_token", ""))
+        return {"ok": True, "certificates": certs, "cf_dns01_ready": cf_dns01_ready}
     except Exception as e:
         return {"ok": False, "certificates": [], "error": str(e)}
 
 
+class EnableTlsReq(BaseModel):
+    mode: str = "auto"  # auto | dns01 | http01
+
+
 @app.post("/api/domains/{domain}/tls/enable")
-async def api_enable_domain_tls(domain: str, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+async def api_enable_domain_tls(
+    domain: str,
+    req: Optional[EnableTlsReq] = None,
+    sess: dict = Depends(_require_super_admin),
+) -> dict[str, Any]:
     row = _get_domain(domain)
     if not row:
         raise HTTPException(status_code=404, detail="域名不存在")
@@ -998,10 +1096,17 @@ async def api_enable_domain_tls(domain: str, sess: dict = Depends(_require_super
         raise HTTPException(status_code=400, detail="域名尚未关联 Stalwart ID")
     try:
         contact = row.get("catchall_target") or f"postmaster@{row['domain']}"
+        cf_mode = db.get_setting("cf_auth_mode", "token")
+        cf_token = db.get_secret_setting("cf_api_token", "") if cf_mode == "token" else ""
+        mode = (req.mode if req else "auto") or "auto"
+        if mode not in ("auto", "dns01", "http01"):
+            mode = "auto"
         res = await stalwart.enable_acme_tls_for_domain(
             domain_id=row["stalwart_domain_id"],
             mail_hostname=row["mail_hostname"],
             contact_email=contact,
+            cf_api_token=cf_token,
+            challenge_mode=mode,
         )
         certs = await stalwart.list_certificates()
         return {"ok": True, "acme": res, "certificates": certs}
