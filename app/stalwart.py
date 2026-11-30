@@ -908,6 +908,7 @@ class StalwartClient:
         mailbox_id: Optional[str] = None,
         folder_role: Optional[str] = None,
         search: str = "",
+        mail_filter: str = "all",
         limit: int = 50,
         position: int = 0,
     ) -> dict[str, Any]:
@@ -933,6 +934,11 @@ class StalwartClient:
             flt["inMailbox"] = mailbox_id
         if search.strip():
             flt["text"] = search.strip()
+        mf = (mail_filter or "all").strip().lower()
+        if mf == "unread":
+            flt["notKeyword"] = "$seen"
+        elif mf == "starred":
+            flt["hasKeyword"] = "$flagged"
 
         res = await self.jmap_call(
             [

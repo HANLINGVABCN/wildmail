@@ -2073,6 +2073,7 @@ async def webmail_list(
     folder_role: str = "",
     folder_id: str = "",
     search: str = "",
+    mail_filter: str = "all",
     limit: int = 50,
     position: int = 0,
     sess: dict = Depends(_require_session),
@@ -2138,6 +2139,7 @@ async def webmail_list(
                     mailbox_id=use_folder_id or None,
                     folder_role=effective_role if not use_folder_id else None,
                     search=search,
+                    mail_filter=mail_filter,
                     limit=limit if len(target_mbs) == 1 else multi_fetch_limit,
                     position=position if len(target_mbs) == 1 else 0,
                 )
