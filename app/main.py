@@ -2122,11 +2122,11 @@ async def webmail_list(
             dom_scope = "all"
             target_mbs = list(all_mbs)
 
-    limit = max(1, min(int(limit or 50), 200))
+    limit = max(1, min(int(limit or 50), 500))
     position = max(0, int(position or 0))
     target_emails = {m["email"].lower() for m in target_mbs}
     use_folder_id = folder_id if len(target_mbs) == 1 else ""
-    multi_fetch_limit = min(position + limit, 500)
+    multi_fetch_limit = min(position + limit, 1000)
 
     async def _fetch_mb(mb: dict[str, Any]) -> dict[str, Any]:
         pwd = db.decrypt_str(mb["password_enc"])
@@ -2360,7 +2360,14 @@ class BatchItem(BaseModel):
 
 
 class BatchActionReq(BaseModel):
-    items: list[BatchItem]
+    items: list[BatchItem] = []
+    select_all: bool = False
+    domain: str = ""
+    mailbox_email: str = ""
+    folder_role: str = ""
+    folder_id: str = ""
+    search: str = ""
+    mail_filter: str = "all"
     seen: Optional[bool] = None
     flagged: Optional[bool] = None
     move_to_mailbox_id: Optional[str] = None
@@ -2370,20 +2377,80 @@ class BatchActionReq(BaseModel):
 
 @app.post("/api/webmail/batch-action")
 async def webmail_batch_action(req: BatchActionReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
-    if not req.items:
-        return {"ok": True, "count": 0}
-    if len(req.items) > 200:
-        raise HTTPException(status_code=400, detail="单次批量操作最多支持 200 封邮件")
     grouped: dict[str, tuple[dict[str, Any], bool, list[str]]] = {}
-    for item in req.items:
-        mid = (item.id or "").strip()
-        if not mid:
-            continue
-        mb, is_shared_ca = _resolve_scoped_mailbox(sess, item.mailbox_email)
-        key = mb["email"].lower()
-        if key not in grouped:
-            grouped[key] = (mb, is_shared_ca, [])
-        grouped[key][2].append(mid)
+
+    if req.select_all:
+        role = sess.get("role", "user")
+        effective_role = (req.folder_role or "").strip().lower()
+        if not effective_role and not req.folder_id:
+            effective_role = "inbox"
+
+        scope_targets: list[tuple[dict[str, Any], bool]] = []
+        if role == "user":
+            own_mb, _ = _resolve_scoped_mailbox(sess)
+            scope_targets = [(own_mb, False)]
+        elif role == "privileged":
+            own_mb, catchall_mb = _get_privileged_scope(sess)
+            scope_targets = [(own_mb, False)]
+            if catchall_mb and effective_role not in ("sent", "drafts") and not req.folder_id:
+                scope_targets.append((catchall_mb, True))
+        else:
+            all_mbs = _get_all_mailboxes()
+            mb_filter = (req.mailbox_email or "").strip().lower()
+            dom_scope = (req.domain or "").strip().lower()
+            if mb_filter:
+                matched = [m for m in all_mbs if m["email"].lower() == mb_filter]
+                scope_targets = [(m, False) for m in (matched or all_mbs[:1])]
+            elif dom_scope and dom_scope != "all":
+                scope_targets = [(m, False) for m in all_mbs if m["domain"].lower() == dom_scope]
+            else:
+                scope_targets = [(m, False) for m in all_mbs]
+
+        use_folder_id = req.folder_id if len(scope_targets) == 1 else ""
+        mf = (req.mail_filter or "all").strip().lower()
+        for mb, is_shared_ca in scope_targets:
+            pwd = db.decrypt_str(mb["password_enc"])
+            if is_shared_ca:
+                data = await stalwart.list_messages(
+                    mb["email"],
+                    pwd,
+                    mailbox_id=None,
+                    folder_role=effective_role,
+                    search=req.search,
+                    limit=500,
+                    position=0,
+                )
+                vis = [m for m in (data.get("messages") or []) if not _is_direct_catchall_private_msg(m, mb["email"])]
+                if mf == "unread":
+                    vis = [m for m in vis if not (m.get("keywords") or {}).get("$seen")]
+                elif mf == "starred":
+                    vis = [m for m in vis if bool((m.get("keywords") or {}).get("$flagged"))]
+                mids = [m["id"] for m in vis if m.get("id")]
+            else:
+                mids = await stalwart.query_all_message_ids(
+                    mb["email"],
+                    pwd,
+                    mailbox_id=use_folder_id or None,
+                    folder_role=effective_role if not use_folder_id else None,
+                    search=req.search,
+                    mail_filter=mf,
+                )
+            if mids:
+                grouped[mb["email"].lower()] = (mb, False, mids)
+    else:
+        if not req.items:
+            return {"ok": True, "count": 0}
+        if len(req.items) > 2000:
+            raise HTTPException(status_code=400, detail="单次批量勾选最多支持 2000 封邮件，更多请使用「全选全部」模式")
+        for item in req.items:
+            mid = (item.id or "").strip()
+            if not mid:
+                continue
+            mb, is_shared_ca = _resolve_scoped_mailbox(sess, item.mailbox_email)
+            key = mb["email"].lower()
+            if key not in grouped:
+                grouped[key] = (mb, is_shared_ca, [])
+            grouped[key][2].append(mid)
 
     total_done = 0
     try:

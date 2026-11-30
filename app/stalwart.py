@@ -1026,7 +1026,13 @@ class StalwartClient:
                             "bodyValues",
                             "attachments",
                             "header:Delivered-To:asText",
+                            "header:X-Original-To:asText",
+                            "header:Return-Path:asText",
                             "header:Authentication-Results:asText",
+                            "header:Received-SPF:asText",
+                            "header:DKIM-Signature:asText",
+                            "header:User-Agent:asText",
+                            "header:X-Mailer:asText",
                         ],
                     },
                     "g0",
@@ -1100,10 +1106,8 @@ class StalwartClient:
             return {"ok": True, "count": 0}
         sess = await self.get_session(email_addr, password)
         acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
-        if destroy:
-            call = ["Email/set", {"accountId": acct, "destroy": ids}, "bu0"]
-        else:
-            patch: dict[str, Any] = {}
+        patch: dict[str, Any] = {}
+        if not destroy:
             if seen is not None:
                 patch["keywords/$seen"] = True if seen else None
             if flagged is not None:
@@ -1121,9 +1125,84 @@ class StalwartClient:
                 patch["mailboxIds"] = {move_to_mailbox_id: True}
             if not patch:
                 return {"ok": True, "count": 0}
-            call = ["Email/set", {"accountId": acct, "update": {mid: dict(patch) for mid in ids}}, "bu0"]
-        res = await self.jmap_call([call], using=USING_MAIL, username=email_addr, password=password)
-        return res["methodResponses"][0][1]
+
+        # Process in safe JMAP chunks of 200 so thousands of messages succeed reliably
+        last_resp: dict[str, Any] = {"ok": True, "count": 0}
+        chunk_size = 200
+        for i in range(0, len(ids), chunk_size):
+            chunk = ids[i : i + chunk_size]
+            if destroy:
+                call = ["Email/set", {"accountId": acct, "destroy": chunk}, "bu0"]
+            else:
+                call = ["Email/set", {"accountId": acct, "update": {mid: dict(patch) for mid in chunk}}, "bu0"]
+            res = await self.jmap_call([call], using=USING_MAIL, username=email_addr, password=password)
+            last_resp = res["methodResponses"][0][1]
+        return last_resp
+
+    async def query_all_message_ids(
+        self,
+        email_addr: str,
+        password: str,
+        mailbox_id: Optional[str] = None,
+        folder_role: Optional[str] = None,
+        search: str = "",
+        mail_filter: str = "all",
+        max_ids: int = 5000,
+    ) -> list[str]:
+        """Fast ID-only JMAP Email/query pagination across an entire folder/scope."""
+        acct, mbs = await self.get_mailboxes(email_addr, password)
+        if not mailbox_id:
+            if folder_role:
+                role_mb = next((m for m in mbs if (m.get("role") or "").lower() == folder_role.lower()), None)
+                if not role_mb:
+                    return []
+                mailbox_id = role_mb["id"]
+            else:
+                inbox = next((m for m in mbs if m.get("role") == "inbox"), None)
+                mailbox_id = inbox["id"] if inbox else (mbs[0]["id"] if mbs else None)
+
+        flt: dict[str, Any] = {}
+        if mailbox_id:
+            flt["inMailbox"] = mailbox_id
+        if search.strip():
+            flt["text"] = search.strip()
+        mf = (mail_filter or "all").strip().lower()
+        if mf == "unread":
+            flt["notKeyword"] = "$seen"
+        elif mf == "starred":
+            flt["hasKeyword"] = "$flagged"
+
+        collected: list[str] = []
+        pos = 0
+        page_sz = 500
+        while len(collected) < max_ids:
+            batch_lim = min(page_sz, max_ids - len(collected))
+            res = await self.jmap_call(
+                [
+                    [
+                        "Email/query",
+                        {
+                            "accountId": acct,
+                            "filter": flt or None,
+                            "sort": [{"property": "receivedAt", "isAscending": False}],
+                            "position": pos,
+                            "limit": batch_lim,
+                        },
+                        "qa0",
+                    ]
+                ],
+                using=USING_MAIL,
+                username=email_addr,
+                password=password,
+            )
+            page_ids = res["methodResponses"][0][1].get("ids") or []
+            if not page_ids:
+                break
+            collected.extend(page_ids)
+            if len(page_ids) < batch_lim:
+                break
+            pos += len(page_ids)
+        return collected
 
     async def create_folder(
         self,

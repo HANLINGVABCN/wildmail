@@ -226,7 +226,7 @@
   .sidebar-mask, .menu-toggle-btn, .mobile-fab, .mobile-only { display: none; }
 
   .main { flex: 1; height: 100%; padding: 24px 30px; overflow-y: auto; min-width: 0; }
-  .main.wm-mode { padding: 10px 16px; overflow: hidden; display: flex; flex-direction: column; }
+  .main.wm-mode { padding: 8px 12px; overflow: hidden; display: flex; flex-direction: column; }
   .page-wrap { max-width: none; margin: 0; width: 100%; }
   #tab-webmail { display: flex; flex-direction: column; height: 100%; min-height: 0; }
   .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
@@ -429,54 +429,56 @@
   .wm-dom-sep { height: 1px; background: #eef2f7; margin: 4px 6px; }
   .wm-mb-subsel { width: auto !important; min-width: 148px; max-width: 210px; padding: 4px 8px !important; font-size: 12px !important; height: 31px; border-radius: 8px; }
 
-  .wm-shell { display: grid; grid-template-columns: 170px 334px minmax(0, 1fr); gap: 10px; flex: 1; min-height: 0; }
+  .wm-shell { display: grid; grid-template-columns: 154px 322px minmax(0, 1fr); gap: 8px; flex: 1; min-height: 0; }
   .wm-shell.wide-reading { grid-template-columns: minmax(0, 1fr); }
   .wm-shell.wide-reading .wm-folders-wrap,
   .wm-shell.wide-reading .wm-list-pane { display: none; }
   .wm-pane { background: #fff; border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow); min-height: 0; }
-  .wm-folders-wrap { padding: 10px 9px; display: flex; flex-direction: column; gap: 8px; height: 100%; }
+  .wm-folders-wrap { padding: 8px 7px; display: flex; flex-direction: column; gap: 6px; height: 100%; }
   .wm-folders { overflow-y: auto; flex: 1; }
   .wm-folder {
-    display: flex; justify-content: space-between; align-items: center; padding: 7px 10px;
-    border-radius: 9px; cursor: pointer; font-size: 13px; margin-bottom: 2px; color: #334155; transition: all .13s; white-space: nowrap;
+    display: flex; justify-content: space-between; align-items: center; padding: 6px 8px;
+    border-radius: 8px; cursor: pointer; font-size: 12.5px; margin-bottom: 1px; color: #334155; transition: all .13s; white-space: nowrap;
   }
   .wm-folder:hover { background: #f1f5f9; color: var(--text); }
   .wm-folder.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
   .wm-list { overflow-y: auto; flex: 1; -webkit-overflow-scrolling: touch; }
   .wm-row {
-    display: flex; align-items: flex-start; gap: 9px;
-    padding: 9px 11px; border-bottom: 1px solid #eef2f7; cursor: pointer;
-    border-left: 3px solid transparent; transition: background .13s, border-color .13s;
+    display: flex; align-items: flex-start; gap: 7px;
+    padding: 6px 9px; border-bottom: 1px solid #eef2f7; cursor: pointer;
+    border-left: 2.5px solid transparent; transition: background .12s, border-color .12s;
   }
   .wm-row:hover { background: #f8faff; }
-  .wm-row.unread { background: #fafbff; border-left-color: #818cf8; }
+  .wm-row.unread { background: #fafbff; border-left-color: #6366f1; }
   .wm-row.active { background: var(--primary-soft); border-left-color: var(--primary); }
   .wm-row.unread .wm-subj { font-weight: 700; color: #0f172a; }
   .wm-avatar {
-    width: 30px; height: 30px; border-radius: 999px; flex-shrink: 0; margin-top: 2px;
-    display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px;
+    width: 24px; height: 24px; border-radius: 999px; flex-shrink: 0; margin-top: 2px;
+    display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11px;
   }
   .wm-row-content { flex: 1; min-width: 0; }
-  .unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); display: inline-block; margin-right: 5px; flex-shrink: 0; }
-  .star-btn { cursor: pointer; font-size: 15px; opacity: .3; transition: opacity .12s, transform .12s; padding: 2px; }
-  .star-btn:hover { opacity: .8; transform: scale(1.1); }
+  .unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); display: inline-block; margin-right: 4px; flex-shrink: 0; }
+  .star-btn { cursor: pointer; font-size: 13px; opacity: .28; transition: opacity .12s, transform .12s; padding: 0 1px; line-height: 1; }
+  .star-btn:hover { opacity: .85; transform: scale(1.12); }
   .star-btn.on { opacity: 1; color: #f59e0b; }
-  .wm-row-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); gap: 6px; }
-  .wm-subj { font-size: 13px; margin: 2px 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1e293b; }
-  .wm-meta-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .wm-row-top { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--muted); gap: 4px; line-height: 1.25; }
+  .wm-row-sender { display: flex; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: 12px; }
+  .wm-row-date { font-size: 10.5px; color: #64748b; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .wm-subj { font-size: 12px; margin: 2px 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1e293b; line-height: 1.3; }
+  .wm-meta-row { display: flex; align-items: center; gap: 4px; min-width: 0; line-height: 1.25; }
   .wm-to-chip {
-    display: inline-block; max-width: 175px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font-size: 11px; font-weight: 600; color: var(--primary); background: var(--primary-soft); border: 1px solid rgba(79,70,229,.16);
-    padding: 1px 6px; border-radius: 6px; flex-shrink: 0;
+    display: inline-block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 10px; font-weight: 600; color: var(--primary); background: var(--primary-soft); border: 1px solid rgba(79,70,229,.15);
+    padding: 0 5px; border-radius: 5px; flex-shrink: 0; line-height: 1.5;
   }
-  .wm-prev { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  .wm-prev { font-size: 10.5px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
 
   /* Redesigned Spacious Webmail Reader */
   .wm-reader-toolbar {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 7px 14px; border-bottom: 1px solid var(--border); background: #fff; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 12px; border-bottom: 1px solid var(--border); background: #fff; flex-shrink: 0;
   }
-  .wm-reader-toolbar-left, .wm-reader-toolbar-right { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .wm-reader-toolbar-left, .wm-reader-toolbar-right { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
   .wm-more-wrap { position: relative; }
   .wm-more-menu {
     position: absolute; right: 0; top: calc(100% + 6px); min-width: 210px; z-index: 60;
@@ -492,29 +494,31 @@
   .wm-more-item.danger:hover { background: var(--danger-soft); }
   .wm-more-sep { height: 1px; background: #eef2f7; margin: 5px 4px; }
   .wm-reader-scroll { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; }
-  .wm-detail-head { padding: 11px 18px 10px; border-bottom: 1px solid #eef2f7; background: #fcfdff; }
-  .wm-detail-subj { margin: 0 0 8px; font-size: 16.5px; font-weight: 700; letter-spacing: -.015em; line-height: 1.32; color: #0f172a; word-break: break-word; }
-  .wm-sender-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-  .wm-sender-left { display: flex; align-items: flex-start; gap: 9px; min-width: 0; flex: 1; }
-  .wm-addr-rows { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
-  .wm-addr-line { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; color: var(--muted); line-height: 1.3; }
-  .wm-addr-lbl { color: #64748b; font-size: 11.5px; font-weight: 500; flex-shrink: 0; }
-  .wm-addr-name { font-weight: 600; font-size: 12px; color: #1e293b; }
+  .wm-detail-head { padding: 9px 15px 8px; border-bottom: 1px solid #eef2f7; background: #fcfdff; }
+  .wm-detail-subj { margin: 0 0 6px; font-size: 15.5px; font-weight: 700; letter-spacing: -.015em; line-height: 1.3; color: #0f172a; word-break: break-word; }
+  .wm-sender-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .wm-sender-left { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1; }
+  .wm-addr-rows { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+  .wm-addr-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 11px; color: var(--muted); line-height: 1.25; }
+  .wm-addr-lbl { color: #64748b; font-size: 11px; font-weight: 500; flex-shrink: 0; }
+  .wm-addr-name { font-weight: 600; font-size: 11px; color: #1e293b; }
   .wm-addr-pill {
-    display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 600; line-height: 1.45; cursor: pointer;
+    display: inline-flex; align-items: center; padding: 0px 6px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600; line-height: 1.5; cursor: pointer;
     border: 1px solid rgba(79,70,229,.18); background: var(--primary-soft); color: var(--primary);
     transition: all .12s; word-break: break-all; min-height: 0;
   }
   .wm-addr-pill:hover { background: #e0e7ff; border-color: rgba(79,70,229,.42); transform: none; }
   .wm-addr-pill:active { transform: scale(.98); }
-  .wm-copy-hint { font-size: 10px; color: #94a3b8; user-select: none; letter-spacing: .01em; }
-  .wm-addr-line:hover .wm-copy-hint { color: #64748b; }
   .wm-meta-extra {
-    margin-top: 8px; padding: 8px 10px; border-radius: 9px; background: #f8fafc;
-    border: 1px solid #e5e9f2; font-size: 11.5px; line-height: 1.65; color: #475569;
+    margin-top: 7px; padding: 8px 11px; border-radius: 9px; background: #f8fafc;
+    border: 1px solid #e2e8f0; font-size: 11.5px; line-height: 1.55; color: #334155;
   }
-  .wm-detail-body { padding: 14px 18px 24px; min-height: 260px; }
+  .wm-meta-grid { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 4px 10px; align-items: baseline; }
+  .wm-meta-k { color: #64748b; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .wm-meta-v { color: #1e293b; font-size: 11.5px; word-break: break-all; min-width: 0; }
+  .wm-meta-mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 10.5px; color: #334155; background: #eef2f7; padding: 1px 5px; border-radius: 4px; cursor: pointer; }
+  .wm-detail-body { padding: 12px 16px 22px; min-height: 260px; }
   .wm-iframe { width: 100%; min-height: 420px; border: none; background: #fff; display: block; }
   .wm-mobile-back {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
@@ -523,8 +527,8 @@
 
   /* Tablet Narrow Desktop (861px - 1260px) */
   @media (max-width: 1260px) and (min-width: 861px) {
-    .sidebar { width: 192px; }
-    .wm-shell { grid-template-columns: 158px 276px minmax(0, 1fr); }
+    .sidebar { width: 184px; }
+    .wm-shell { grid-template-columns: 144px 282px minmax(0, 1fr); }
   }
 
   /* Android & Mobile Optimization (<= 860px) — Same Dark Sidebar as Drawer, No Extra Top/Bottom Bars */
@@ -721,19 +725,27 @@
 
   /* Webmail enhanced controls: bulk bar, checkboxes, attachments, pager, custom folders, raw EML */
   .wm-bulk-bar {
-    padding: 5px 9px; background: var(--primary-soft); border-bottom: 1px solid #bfdbfe;
+    padding: 5px 8px; background: var(--primary-soft); border-bottom: 1px solid #bfdbfe;
     display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; flex-shrink: 0;
   }
-  .wm-bulk-bar .btn-sm { padding: 3px 7px; font-size: 11.5px; min-height: 24px; border-radius: 6px; }
-  .wm-bulk-bar .wm-move-sel { padding: 2px 6px !important; font-size: 11.5px !important; height: 24px; width: auto !important; max-width: 106px; }
+  .wm-bulk-bar .btn-sm { padding: 2px 6px; font-size: 11px; min-height: 22px; border-radius: 6px; }
+  .wm-bulk-bar .wm-move-sel { padding: 1px 5px !important; font-size: 11px !important; height: 22px; width: auto !important; max-width: 98px; }
+  .wm-bulk-scope-btn {
+    padding: 1px 7px !important; font-size: 11px !important; min-height: 21px !important;
+    border-radius: 999px !important; border: 1px solid rgba(79,70,229,.35) !important;
+    background: #fff !important; color: var(--primary) !important; font-weight: 600;
+  }
+  .wm-bulk-scope-btn.on { background: var(--primary) !important; color: #fff !important; border-color: var(--primary) !important; }
   .wm-row-chk {
-    width: 15px !important; height: 15px; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; margin-top: 2px;
+    width: 14px !important; height: 14px; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; margin-top: 3px;
   }
   .wm-row.selected { background: #eff6ff; }
   .wm-pager {
-    padding: 6px 10px; border-top: 1px solid var(--border); background: #f8fafc;
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); flex-shrink: 0;
+    padding: 5px 8px; border-top: 1px solid var(--border); background: #f8fafc;
+    display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 11px; color: var(--muted); flex-shrink: 0;
   }
+  .wm-pager .btn-sm { padding: 2px 7px; font-size: 11px; min-height: 24px; }
+  .wm-page-sel { width: auto !important; padding: 1px 5px !important; font-size: 11px !important; height: 24px; border-radius: 6px; }
   .wm-folder-sep {
     margin: 10px 6px 4px; padding-top: 8px; border-top: 1px dashed var(--border);
     display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-weight: 600;
@@ -1022,8 +1034,14 @@
             </div>
           </div>
           <div id="wm-bulk-bar" class="wm-bulk-bar hidden">
-            <span id="wm-bulk-cnt" style="font-size:12px;font-weight:700;color:var(--primary);">已选 0 封</span>
-            <div class="row-inline" style="gap:4px;">
+            <div class="row-inline" style="gap:5px;width:100%;justify-content:space-between;">
+              <div class="row-inline" style="gap:5px;">
+                <span id="wm-bulk-cnt" style="font-size:11.5px;font-weight:700;color:var(--primary);">已选 0 封</span>
+                <button type="button" id="btn-bulk-select-all" class="wm-bulk-scope-btn hidden" onclick="toggleSelectAllScope()"></button>
+              </div>
+              <button class="btn-ghost btn-sm" onclick="clearSelectedMsgs()">取消</button>
+            </div>
+            <div class="row-inline" style="gap:3px;width:100%;">
               <button class="btn-sm" onclick="doBatchAction({seen:true})">已读</button>
               <button class="btn-sm" onclick="doBatchAction({seen:false})">未读</button>
               <button class="btn-sm" onclick="doBatchAction({flagged:true})">★</button>
@@ -1032,14 +1050,21 @@
               </select>
               <button id="btn-bulk-trash" class="btn-sm" onclick="doBatchAction({move_to_role:'trash'})">🗑️ 回收站</button>
               <button class="btn-danger btn-sm" onclick="doBatchAction({destroy:true})">彻底删除</button>
-              <button class="btn-ghost btn-sm" onclick="clearSelectedMsgs()">取消</button>
             </div>
           </div>
           <div class="wm-list" id="wm-list"></div>
           <div id="wm-pager" class="wm-pager hidden">
-            <button class="btn-sm" id="btn-page-prev" onclick="changeMailPage(-1)">← 上一页</button>
-            <span id="wm-page-info">第 1 页</span>
-            <button class="btn-sm" id="btn-page-next" onclick="changeMailPage(1)">下一页 →</button>
+            <button class="btn-sm" id="btn-page-prev" onclick="changeMailPage(-1)">← 上页</button>
+            <div class="row-inline" style="gap:5px;">
+              <span id="wm-page-info">1 / 1</span>
+              <select id="wm-page-limit" class="wm-page-sel" title="每页显示条数" onchange="changeMailPageLimit(this.value)">
+                <option value="50">50/页</option>
+                <option value="100">100/页</option>
+                <option value="200">200/页</option>
+                <option value="500">500/页</option>
+              </select>
+            </div>
+            <button class="btn-sm" id="btn-page-next" onclick="changeMailPage(1)">下页 →</button>
           </div>
         </div>
         <div class="wm-pane wm-detail-pane" id="wm-detail-pane">
@@ -1958,7 +1983,7 @@ const S = {
   folderOwnerMailbox: '',
   folders: [], messages: [], mailFilter: 'all', domainStats: {}, allUnread: 0,
   pagePos: 0, pageLimit: 50, totalMsgs: 0, hasMore: false,
-  selectedMsgs: new Map(),
+  selectedMsgs: new Map(), selectAllScope: false,
   composeFiles: [], composeKeptAtts: [],
   activeMsg: null, activeTab: 'webmail', recentSenders: [],
   selectedDomain: '', selectedDomainSubtab: 'rules', currentDnsRecords: [],
@@ -2073,7 +2098,35 @@ function escJs(s) {
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029'));
 }
-function fmtDate(iso) { if (!iso) return ''; try { return new Date(iso).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } }
+function fmtDate(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch { return iso; }
+}
+function fmtDateFull(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const pad = n => String(n).padStart(2, '0');
+    const tzMin = -d.getTimezoneOffset();
+    const tzSign = tzMin >= 0 ? '+' : '-';
+    const tzH = Math.floor(Math.abs(tzMin) / 60);
+    const tzM = Math.abs(tzMin) % 60;
+    const tzStr = tzM ? `UTC${tzSign}${tzH}:${pad(tzM)}` : `UTC${tzSign}${tzH}`;
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} (${tzStr})`;
+  } catch { return iso; }
+}
+function fmtBytes(n) {
+  const b = Number(n) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
 function fmtAddrList(arr) { return (arr && arr.length) ? arr.map(a => a.name ? `${a.name} <${a.email}>` : a.email).join(', ') : ''; }
 const ROLE_META = {
   super_admin: { label: '👑 系统管理员', short: '系统管理员', badge: 'badge-purple', sbCls: '',           desc: '全部系统权限（与主账号密码+2FA完全一致）' },
@@ -2486,6 +2539,7 @@ const ROLE_NAMES = { inbox: '📥 收件箱', sent: '📤 已发送', drafts: '�
 
 function setMailFilter(flt) {
   S.mailFilter = flt;
+  S.selectAllScope = false;
   document.querySelectorAll('.pill-group .pill').forEach(el => el.classList.toggle('active', el.dataset.flt === flt));
   renderMailList();
 }
@@ -2637,6 +2691,17 @@ function changeMailPage(delta) {
   if (next === S.pagePos) return;
   S.pagePos = next;
   S.selectedMsgs.clear();
+  S.selectAllScope = false;
+  loadWebmail();
+}
+
+function changeMailPageLimit(val) {
+  const lim = Math.max(50, Math.min(500, parseInt(val, 10) || 50));
+  if (lim === S.pageLimit) return;
+  S.pageLimit = lim;
+  S.pagePos = 0;
+  S.selectedMsgs.clear();
+  S.selectAllScope = false;
   loadWebmail();
 }
 
@@ -2751,19 +2816,23 @@ async function loadWebmail(roleOverride, silent=false) {
     document.getElementById('wm-total').textContent = `${S.totalMsgs} 封`;
     document.getElementById('btn-empty-folder').classList.toggle('hidden', !(curF && (curF.role === 'trash' || curF.role === 'junk') && S.messages.length > 0));
 
-    // Pagination bar
+    // Pagination bar (always shown when messages exist so page size 50/100/200/500 is reachable)
     const pager = document.getElementById('wm-pager');
-    const totalPages = Math.max(1, Math.ceil(S.totalMsgs / (S.pageLimit || 50)));
-    const curPage = Math.floor((S.pagePos || 0) / (S.pageLimit || 50)) + 1;
-    if (S.totalMsgs > (S.pageLimit || 50) || (S.pagePos || 0) > 0) {
+    const lim = S.pageLimit || 50;
+    const totalPages = Math.max(1, Math.ceil(S.totalMsgs / lim));
+    const curPage = Math.floor((S.pagePos || 0) / lim) + 1;
+    const limSel = document.getElementById('wm-page-limit');
+    if (limSel) limSel.value = String(lim);
+    if (S.totalMsgs > 0 || (S.pagePos || 0) > 0) {
       pager.classList.remove('hidden');
-      document.getElementById('wm-page-info').textContent = `第 ${curPage} / ${totalPages} 页 · 共 ${S.totalMsgs} 封`;
+      document.getElementById('wm-page-info').textContent = `${curPage}/${totalPages} 页 · ${S.totalMsgs} 封`;
       document.getElementById('btn-page-prev').disabled = (S.pagePos || 0) <= 0;
       document.getElementById('btn-page-next').disabled = !S.hasMore;
     } else {
       pager.classList.add('hidden');
     }
 
+    S.selectAllScope = false;
     renderMailList();
   } catch (e) { if (!silent) toast('读取邮件失败: ' + e.message, 'err'); }
 }
@@ -2772,6 +2841,7 @@ function msgSelectKey(id, mbEmail) { return `${id}||${mbEmail || ''}`; }
 
 function toggleSelectMsg(id, mbEmail, checked) {
   const key = msgSelectKey(id, mbEmail);
+  S.selectAllScope = false;
   if (checked) S.selectedMsgs.set(key, { id, mailbox_email: mbEmail || '' });
   else S.selectedMsgs.delete(key);
   syncBulkBar();
@@ -2780,6 +2850,7 @@ function toggleSelectMsg(id, mbEmail, checked) {
 
 function toggleSelectAllMsgs(checked) {
   const items = getVisibleMailItems();
+  S.selectAllScope = false;
   if (checked) {
     for (const m of items) S.selectedMsgs.set(msgSelectKey(m.id, m._mailbox_email || ''), { id: m.id, mailbox_email: m._mailbox_email || '' });
   } else {
@@ -2789,8 +2860,15 @@ function toggleSelectAllMsgs(checked) {
   renderMailList();
 }
 
+function toggleSelectAllScope() {
+  if (!S.selectedMsgs.size) return;
+  S.selectAllScope = !S.selectAllScope;
+  syncBulkBar();
+}
+
 function clearSelectedMsgs() {
   S.selectedMsgs.clear();
+  S.selectAllScope = false;
   syncBulkBar();
   renderMailList();
 }
@@ -2798,37 +2876,77 @@ function clearSelectedMsgs() {
 function syncBulkBar() {
   const bar = document.getElementById('wm-bulk-bar');
   const chkAll = document.getElementById('wm-chk-all');
+  const scopeBtn = document.getElementById('btn-bulk-select-all');
   const cnt = S.selectedMsgs.size;
+  if (cnt <= 0) S.selectAllScope = false;
+  const vis = getVisibleMailItems();
+  const canSelectAllScope = cnt > 0 && S.totalMsgs > cnt;
   if (bar) {
     bar.classList.toggle('hidden', cnt <= 0);
-    document.getElementById('wm-bulk-cnt').textContent = `已选 ${cnt} 封`;
+    const cntEl = document.getElementById('wm-bulk-cnt');
+    if (S.selectAllScope) {
+      const scopeHint = S.mailFilter === 'unread' ? '全部未读' : (S.mailFilter === 'starred' ? '全部星标' : `全部 ${S.totalMsgs} 封`);
+      cntEl.textContent = `已全选${scopeHint}`;
+    } else {
+      cntEl.textContent = `已选 ${cnt} 封`;
+    }
+    if (scopeBtn) {
+      if (canSelectAllScope || S.selectAllScope) {
+        scopeBtn.classList.remove('hidden');
+        scopeBtn.classList.toggle('on', S.selectAllScope);
+        if (S.selectAllScope) {
+          scopeBtn.textContent = '✓ 已选全部（点此仅选本页）';
+        } else {
+          const scopeLbl = S.mailFilter === 'unread' ? '全部未读' : (S.mailFilter === 'starred' ? '全部星标' : `全部 ${S.totalMsgs} 封`);
+          scopeBtn.textContent = `全选${scopeLbl}`;
+        }
+      } else {
+        scopeBtn.classList.add('hidden');
+        scopeBtn.classList.remove('on');
+      }
+    }
     const trashBtn = document.getElementById('btn-bulk-trash');
     if (trashBtn) trashBtn.classList.toggle('hidden', S.activeFolderRole === 'trash');
   }
   if (chkAll) {
-    const vis = getVisibleMailItems();
     chkAll.checked = vis.length > 0 && vis.every(m => S.selectedMsgs.has(msgSelectKey(m.id, m._mailbox_email || '')));
   }
 }
 
 async function doBatchAction(payload) {
   const items = Array.from(S.selectedMsgs.values());
-  if (!items.length) return;
-  if (payload.destroy && !(await wmConfirm(`确认彻底删除选中的 ${items.length} 封邮件？此操作不可恢复。`, { title: '彻底删除邮件', danger: true, okText: '彻底删除' }))) return;
+  if (!items.length && !S.selectAllScope) return;
+  const targetLabel = S.selectAllScope
+    ? (S.mailFilter === 'unread' ? '当前范围全部未读' : (S.mailFilter === 'starred' ? '当前范围全部星标' : `当前范围全部 ${S.totalMsgs} 封`))
+    : `选中的 ${items.length} 封`;
+  if (payload.destroy && !(await wmConfirm(`确认彻底删除${targetLabel}邮件？此操作不可恢复。`, { title: '彻底删除邮件', danger: true, okText: '彻底删除' }))) return;
   try {
+    const reqBody = S.selectAllScope
+      ? {
+          select_all: true,
+          domain: S.activeDomain || 'all',
+          mailbox_email: S.activeMailboxFilter || '',
+          folder_role: S.activeFolderRole === 'custom' ? '' : (S.activeFolderRole || 'inbox'),
+          folder_id: S.activeFolderRole === 'custom' ? (S.activeFolderId || '') : '',
+          search: (document.getElementById('wm-search')?.value || '').trim(),
+          mail_filter: S.mailFilter || 'all',
+          ...payload,
+        }
+      : { items, ...payload };
     const r = await api('/api/webmail/batch-action', {
       method: 'POST',
-      body: JSON.stringify({ items, ...payload }),
+      body: JSON.stringify(reqBody),
     });
     toast(`已批量处理 ${r.count || items.length} 封邮件`);
     if (payload.destroy || payload.move_to_mailbox_id || payload.move_to_role) {
-      if (S.activeMsg && S.selectedMsgs.has(msgSelectKey(S.activeMsg.id, S.activeMsg._mailbox_email || ''))) {
+      if (S.selectAllScope || (S.activeMsg && S.selectedMsgs.has(msgSelectKey(S.activeMsg.id, S.activeMsg._mailbox_email || '')))) {
         S.activeMsg = null;
         setMobileReading(false);
         document.getElementById('wm-detail-pane').innerHTML = '<div style="padding:48px;text-align:center;color:var(--muted);">请选择邮件</div>';
       }
     }
     S.selectedMsgs.clear();
+    S.selectAllScope = false;
     syncBulkBar();
     await loadWebmail();
   } catch (e) { toast(e.message, 'err'); }
@@ -2919,10 +3037,10 @@ function renderMailList() {
       <div class="wm-avatar" style="${avatarStyle(primaryLine)}">${esc(avatarInitial(primaryLine))}</div>
       <div class="wm-row-content">
         <div class="wm-row-top">
-          <span style="display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${unread?'font-weight:700;color:#0f172a;':'color:#334155;font-weight:500;'}">${unread?'<span class="unread-dot"></span>':''}${isDraft?'<span class="badge badge-warn" style="margin-right:5px;padding:1px 6px;font-size:10.5px;">草稿</span>':''}${esc(primaryLine)}</span>
-          <span style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <span class="wm-row-sender" style="${unread?'font-weight:700;color:#0f172a;':'color:#334155;font-weight:500;'}">${unread?'<span class="unread-dot"></span>':''}${isDraft?'<span class="badge badge-warn" style="margin-right:4px;padding:0 5px;font-size:10px;">草稿</span>':''}${esc(primaryLine)}</span>
+          <span style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
             <span class="star-btn ${starred?'on':''}" onclick="event.stopPropagation();msgAction('${escJs(m.id)}','${escJs(mbEmail)}',{flagged:${!starred}})">★</span>
-            ${esc(fmtDate(m.receivedAt))}
+            <span class="wm-row-date">${esc(fmtDate(m.receivedAt))}</span>
           </span>
         </div>
         <div class="wm-subj">${m.hasAttachment?'📎 ':''}${esc(m.subject||'(无主题)')}</div>
@@ -3050,8 +3168,38 @@ function renderMessageDetail(m) {
   const midJs = escJs(m.id), mbJs = escJs(mbEmail);
   const showRestore = S.activeFolderRole === 'junk' || S.activeFolderRole === 'trash';
   const restoreLabel = S.activeFolderRole === 'junk' ? '📥 不是垃圾' : '📥 还原';
-  const authBadges = parseAuthBadges(m['header:Authentication-Results:asText'] || '');
-  const hasExtraDetails = Boolean((m.cc && m.cc.length) || (m.bcc && m.bcc.length) || authBadges);
+  const authRaw = (m['header:Authentication-Results:asText'] || '').trim();
+  const spfRaw = (m['header:Received-SPF:asText'] || '').trim();
+  const dkimRaw = (m['header:DKIM-Signature:asText'] || '').trim();
+  const authBadges = parseAuthBadges(authRaw);
+  const deliveredTo = (m['header:Delivered-To:asText'] || m['header:X-Original-To:asText'] || '').trim();
+  const returnPath = (m['header:Return-Path:asText'] || '').trim();
+  const mailerStr = (m['header:User-Agent:asText'] || m['header:X-Mailer:asText'] || '').trim();
+  const msgIdStr = Array.isArray(m.messageId) ? (m.messageId[0] || '') : (m.messageId || '');
+  const attCount = (m.attachments || []).length;
+  const kw = m.keywords || {};
+  const statusTags = [
+    kw.$seen ? '已读' : '未读',
+    kw.$flagged ? '已星标' : '',
+    kw.$answered ? '已回复' : '',
+    kw.$draft ? '草稿' : '',
+  ].filter(Boolean).join(' · ');
+  const detailRows = [
+    ['发件人', esc(fmtAddrList(m.from) || fromCopyVal)],
+    ['收件人', esc(fmtAddrList(m.to) || origTo || '-')],
+    m.cc && m.cc.length ? ['抄送 Cc', esc(fmtAddrList(m.cc))] : null,
+    m.bcc && m.bcc.length ? ['密送 Bcc', esc(fmtAddrList(m.bcc))] : null,
+    m.replyTo && m.replyTo.length ? ['回复至', esc(fmtAddrList(m.replyTo))] : null,
+    ['接收时间', esc(fmtDateFull(m.receivedAt) || '-')],
+    m.sentAt && m.sentAt !== m.receivedAt ? ['发送时间', esc(fmtDateFull(m.sentAt))] : null,
+    ['归属邮箱', `${esc(mbEmail || '-')}${m._domain ? ` <span class="badge badge-gray" style="font-size:10px;padding:0 5px;">${esc(m._domain)}</span>` : ''}`],
+    deliveredTo ? ['实际投递', `<span class="wm-meta-mono" onclick="copyText('${escJs(deliveredTo)}')" title="点击复制">${esc(deliveredTo)}</span>`] : null,
+    returnPath ? ['退信路径', `<span class="wm-meta-mono" onclick="copyText('${escJs(returnPath)}')" title="点击复制">${esc(returnPath)}</span>`] : null,
+    ['体积/状态', `${esc(fmtBytes(m.size))}${attCount ? ` · ${attCount} 个附件` : ' · 无附件'}${statusTags ? ` · ${esc(statusTags)}` : ''}`],
+    msgIdStr ? ['Message-ID', `<span class="wm-meta-mono" onclick="copyText('${escJs(msgIdStr)}')" title="点击复制">${esc(msgIdStr)}</span>`] : null,
+    mailerStr ? ['发信客户端', esc(mailerStr)] : null,
+    (authBadges || spfRaw || dkimRaw) ? ['安全验证', `${authBadges || '<span class="muted">无 Authentication-Results 头</span>'}${authRaw ? `<div style="margin-top:4px;"><span class="wm-meta-mono" style="display:inline-block;line-height:1.45;" onclick="copyText('${escJs(authRaw)}')" title="点击复制完整验证头">${esc(authRaw)}</span></div>` : ''}${!authRaw && spfRaw ? `<div style="margin-top:3px;"><span class="wm-meta-mono">${esc(spfRaw)}</span></div>` : ''}${dkimRaw ? `<div style="margin-top:3px;color:#64748b;font-size:10.5px;">DKIM 签名：${esc(dkimRaw.slice(0, 140))}${dkimRaw.length > 140 ? '…' : ''}</div>` : ''}`] : null,
+  ].filter(Boolean);
 
   pane.innerHTML = `
     <div class="wm-mobile-back">
@@ -3101,32 +3249,30 @@ function renderMessageDetail(m) {
         <h3 class="wm-detail-subj">${isDraft?'<span class="badge badge-warn" style="margin-right:6px;vertical-align:middle;">草稿</span>':''}${esc(m.subject||'(无主题)')}</h3>
         <div class="wm-sender-bar">
           <div class="wm-sender-left">
-            <div class="wm-avatar" style="width:32px;height:32px;font-size:13px;${avatarStyle(senderName)}">${esc(avatarInitial(senderName))}</div>
+            <div class="wm-avatar" style="width:28px;height:28px;font-size:12px;${avatarStyle(senderName)}">${esc(avatarInitial(senderName))}</div>
             <div class="wm-addr-rows">
               <div class="wm-addr-line">
-                <span class="wm-addr-lbl">发件：</span>
+                <span class="wm-addr-lbl">发件人：</span>
                 ${showSenderName ? `<span class="wm-addr-name">${esc(senderDisplayName)}</span>` : ''}
                 <button type="button" class="wm-addr-pill" onclick="copyText('${escJs(fromCopyVal)}')" title="点击复制 ${esc(fromCopyVal)}">${esc(fromCopyVal)}</button>
-                <span class="wm-copy-hint">点击复制</span>
               </div>
               <div class="wm-addr-line">
-                <span class="wm-addr-lbl">收件：</span>
+                <span class="wm-addr-lbl">收件人：</span>
                 ${renderAddrPills(toList)}
-                <span class="wm-copy-hint">点击复制</span>
               </div>
             </div>
           </div>
-          <div class="row-inline" style="gap:6px;flex-shrink:0;align-self:flex-start;">
-            <span class="muted" style="font-size:11.5px;white-space:nowrap;">${esc(fmtDate(m.receivedAt))}</span>
-            ${hasExtraDetails ? `<button class="btn-ghost btn-sm" style="padding:2px 6px;font-size:11px;min-height:22px;" onclick="document.getElementById('wm-meta-extra').classList.toggle('hidden')">ⓘ 详情</button>` : ''}
+          <div class="row-inline" style="gap:5px;flex-shrink:0;align-self:flex-start;">
+            <span class="muted" style="font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums;">${esc(fmtDate(m.receivedAt))}</span>
+            <button class="btn-ghost btn-sm" style="padding:1px 6px;font-size:11px;min-height:21px;" onclick="document.getElementById('wm-meta-extra').classList.toggle('hidden')">ⓘ 详情</button>
           </div>
         </div>
-        ${hasExtraDetails ? `<div id="wm-meta-extra" class="wm-meta-extra hidden">
-          ${m.cc && m.cc.length ? `<div><strong>抄送 Cc：</strong>${esc(fmtAddrList(m.cc))}</div>` : ''}
-          ${m.bcc && m.bcc.length ? `<div><strong>密送 Bcc：</strong>${esc(fmtAddrList(m.bcc))}</div>` : ''}
-          ${authBadges ? `<div style="margin-top:4px;">${authBadges}</div>` : ''}
-        </div>` : ''}
-        ${attsHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${attsHtml}</div>` : ''}
+        <div id="wm-meta-extra" class="wm-meta-extra hidden">
+          <div class="wm-meta-grid">
+            ${detailRows.map(([k, v]) => `<div class="wm-meta-k">${k}</div><div class="wm-meta-v">${v}</div>`).join('')}
+          </div>
+        </div>
+        ${attsHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;">${attsHtml}</div>` : ''}
       </div>
       <div class="wm-detail-body" id="wm-body-render"></div>
     </div>`;
