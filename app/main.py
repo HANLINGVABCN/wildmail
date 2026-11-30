@@ -331,10 +331,42 @@ async def _get_domain_dkims_safe(domain_row: dict[str, Any]) -> list[dict[str, s
         return []
 
 
+_FAVICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+    "<rect width='64' height='64' rx='16' fill='#4f46e5'/>"
+    "<text x='50%' y='54%' dominant-baseline='middle' text-anchor='middle' font-size='34'>📮</text>"
+    "</svg>"
+)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def serve_index() -> HTMLResponse:
     html_path = STATIC_DIR / "index.html"
     return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def serve_favicon() -> Response:
+    return Response(
+        content=_FAVICON_SVG,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+@app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+async def serve_apple_touch_icon() -> Response:
+    return Response(status_code=204, headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def serve_robots() -> Response:
+    return Response(
+        content="User-agent: *\nDisallow: /\n",
+        media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/.well-known/acme-challenge/{token}")
