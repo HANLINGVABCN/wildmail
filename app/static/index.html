@@ -4051,12 +4051,15 @@ async function loadIpGuard() {
     const bans = r.bans || [];
     document.getElementById('ig-bans-tbody').innerHTML = bans.length
       ? bans.map(b => `<tr style="${b.is_active === false ? 'opacity:.6;' : ''}">
-          <td style="white-space:nowrap;"><code>${esc(b.ip)}</code></td>
+          <td style="white-space:nowrap;"><a href="javascript:void(0)" onclick="filterLogsByIp('${esc(b.ip)}')" style="color:var(--primary);text-decoration:none;" title="查看该 IP 访问日志"><code>${esc(b.ip)}</code></a></td>
           <td style="white-space:nowrap;"><span class="badge ${b.source==='auto'?'badge-warn':'badge-err'}">${b.source==='auto'?'自动':'手动'}</span></td>
           <td style="font-size:12px;">${esc(b.reason || b.rule_name || '-')}</td>
           <td style="white-space:nowrap;">${Number(b.hit_count || 0)}</td>
           <td style="white-space:nowrap;font-size:12px;">${fmtRemaining(b.remaining_sec, b.is_active)}</td>
-          <td style="text-align:right;white-space:nowrap;"><button class="btn-sm" onclick="doUnbanIp('${esc(b.ip)}')">${b.is_active === false ? '删除' : '解封'}</button></td>
+          <td style="text-align:right;white-space:nowrap;">
+            <button class="btn-sm" onclick="filterLogsByIp('${esc(b.ip)}')">查日志</button>
+            <button class="btn-sm" onclick="doUnbanIp('${esc(b.ip)}')">${b.is_active === false ? '删除' : '解封'}</button>
+          </td>
         </tr>`).join('')
       : '<tr><td colspan="6" class="muted">当前没有封禁记录</td></tr>';
 
@@ -4281,9 +4284,14 @@ async function doDelWhitelist(ip) {
 }
 
 function filterLogsByIp(ip) {
-  document.getElementById('ig-log-ip').value = ip;
+  const ipEl = document.getElementById('ig-log-ip');
+  const evEl = document.getElementById('ig-log-event');
+  const qEl = document.getElementById('ig-log-q');
+  if (ipEl) ipEl.value = ip || '';
+  if (evEl) evEl.value = '';
+  if (qEl) qEl.value = '';
+  S.igLogPage = 1;
   switchIpGuardSubtab('logs');
-  loadIpGuardLogs(1);
 }
 
 async function loadIpGuardLogs(page) {

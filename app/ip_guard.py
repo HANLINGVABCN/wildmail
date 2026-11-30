@@ -677,9 +677,28 @@ class IPGuard:
         ps = max(10, min(200, int(page_size)))
         where = []
         params: list[Any] = []
-        if ip.strip():
-            where.append("ip LIKE ?")
-            params.append(f"%{ip.strip()}%")
+        ip_q = ip.strip()
+        if ip_q:
+            cidr_prefix = ""
+            if "/" in ip_q:
+                try:
+                    net = ipaddress.ip_network(ip_q, strict=False)
+                    if net.version == 4:
+                        parts = str(net.network_address).split(".")
+                        if net.prefixlen == 24:
+                            cidr_prefix = ".".join(parts[:3]) + "."
+                        elif net.prefixlen == 16:
+                            cidr_prefix = ".".join(parts[:2]) + "."
+                        elif net.prefixlen == 8:
+                            cidr_prefix = parts[0] + "."
+                except ValueError:
+                    pass
+            if cidr_prefix:
+                where.append("(ip LIKE ? OR ip = ?)")
+                params.extend([f"{cidr_prefix}%", ip_q])
+            else:
+                where.append("ip LIKE ?")
+                params.append(f"%{ip_q}%")
         if event_type.strip():
             where.append("event_type = ?")
             params.append(event_type.strip())
