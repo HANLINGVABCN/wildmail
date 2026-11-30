@@ -14,7 +14,7 @@ import httpx
 import pyotp
 import qrcode
 from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
 import cloudflare_dns as cfdns
@@ -518,7 +518,28 @@ _FAVICON_SVG = (
 @app.get("/", response_class=HTMLResponse)
 async def serve_index() -> HTMLResponse:
     html_path = STATIC_DIR / "index.html"
-    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+    return HTMLResponse(
+        content=html_path.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/webmail", include_in_schema=False)
+@app.get("/webmail/{rest:path}", include_in_schema=False)
+@app.get("/sso", include_in_schema=False)
+@app.get("/sso/{rest:path}", include_in_schema=False)
+@app.get("/admin", include_in_schema=False)
+@app.get("/admin/{rest:path}", include_in_schema=False)
+async def redirect_legacy_mail_paths(rest: str = "") -> RedirectResponse:
+    """Catch stale browser-cached 301 redirects from migrated mail servers (e.g. Mailu /webmail/?homepage) and purge browser HTTP cache."""
+    return RedirectResponse(
+        url="/#/webmail",
+        status_code=302,
+        headers={
+            "Clear-Site-Data": '"cache"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+    )
 
 
 @app.get("/favicon.ico", include_in_schema=False)
