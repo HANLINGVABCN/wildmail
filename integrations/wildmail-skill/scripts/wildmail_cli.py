@@ -7,12 +7,36 @@ Env vars:
 """
 
 import argparse
+import base64
 import json
+import mimetypes
 import os
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+def _load_attachments(paths: list[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for raw_path in paths or []:
+        p = os.path.expanduser(raw_path.strip())
+        if not p:
+            continue
+        if not os.path.isfile(p):
+            print(f"Error: attachment file not found: {p}", file=sys.stderr)
+            sys.exit(2)
+        with open(p, "rb") as f:
+            data = f.read()
+        ctype = mimetypes.guess_type(p)[0] or "application/octet-stream"
+        out.append(
+            {
+                "filename": os.path.basename(p),
+                "content_type": ctype,
+                "content_base64": base64.b64encode(data).decode("ascii"),
+            }
+        )
+    return out
 
 
 def _cfg() -> tuple[str, str]:
@@ -71,6 +95,13 @@ def main() -> None:
     ps.add_argument("--text", default="", help="Plain text body")
     ps.add_argument("--html", default="", help="HTML body")
     ps.add_argument("--reply-to", dest="in_reply_to", default="", help="In-Reply-To Message-ID")
+    ps.add_argument(
+        "--attach",
+        dest="attachments",
+        action="append",
+        default=[],
+        help="Local file path to attach (repeatable: --attach a.pdf --attach b.png)",
+    )
 
     pl = sub.add_parser("list", help="Search/list messages across ALL hosted domains")
     pl.add_argument("--domain", default="all", help="Domain filter (default: all)")
@@ -105,30 +136,35 @@ def main() -> None:
     pa.add_argument("--move", dest="move_to_role", default=None, help="inbox/trash/junk/archive")
     pa.add_argument("--destroy", action="store_true", help="Permanently delete")
 
+    pd = sub.add_parser("download", help="Download a message attachment by msg_id and blob_id")
+    pd.add_argument("msg_id", help="Message ID")
+    pd.add_argument("blob_id", help="Attachment blobId (from read output)")
+    pd.add_argument("-o", "--output", required=True, help="Output file path")
+    pd.add_argument("--mailbox", default="", help="Optional mailbox email")
+
     args = p.parse_args()
 
     if args.cmd == "domains":
         out = _req("GET", "/api/v1/domains")
     elif args.cmd == "send":
-        out = _req(
-            "POST",
-            "/api/v1/mail/send",
-            body={
-                "from_addr": args.from_addr,
-                "prefix": args.prefix,
-                "subdomain": args.subdomain,
-                "domain": args.domain,
-                "random_prefix": args.random_prefix,
-                "random_subdomain": args.random_subdomain,
-                "to": args.to,
-                "cc": args.cc,
-                "bcc": args.bcc,
-                "subject": args.subject,
-                "body_text": args.text,
-                "body_html": args.html,
-                "in_reply_to": args.in_reply_to,
-            },
-        )
+        send_body: dict = {
+            "from_addr": args.from_addr,
+            "prefix": args.prefix,
+            "subdomain": args.subdomain,
+            "domain": args.domain,
+            "random_prefix": args.random_prefix,
+            "random_subdomain": args.random_subdomain,
+            "to": args.to,
+            "cc": args.cc,
+            "bcc": args.bcc,
+            "subject": args.subject,
+            "body_text": args.text,
+            "body_html": args.html,
+            "in_reply_to": args.in_reply_to,
+        }
+        if args.attachments:
+            send_body["attachments"] = _load_attachments(args.attachments)
+        out = _req("POST", "/api/v1/mail/send", body=send_body)
     elif args.cmd == "list":
         out = _req(
             "GET",
@@ -177,6 +213,28 @@ def main() -> None:
         if args.move_to_role:
             payload["move_to_role"] = args.move_to_role
         out = _req("POST", f"/api/v1/mail/messages/{urllib.parse.quote(args.msg_id, safe='')}/action", body=payload)
+    elif args.cmd == "download":
+        base, tok = _cfg()
+        url = f"{base}/api/v1/mail/messages/{urllib.parse.quote(args.msg_id, safe='')}/attachments/{urllib.parse.quote(args.blob_id, safe='')}"
+        if args.mailbox:
+            url += "?" + urllib.parse.urlencode({"mailbox_email": args.mailbox})
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"}, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=75) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            print(f"HTTP {e.code}: {e.read().decode('utf-8', errors='ignore')}", file=sys.stderr)
+            sys.exit(1)
+        except Exception as e:
+            print(f"Request error: {e}", file=sys.stderr)
+            sys.exit(1)
+        out_path = os.path.expanduser(args.output)
+        parent = os.path.dirname(os.path.abspath(out_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(out_path, "wb") as f:
+            f.write(raw)
+        out = {"ok": True, "saved_to": out_path, "bytes": len(raw)}
     else:
         sys.exit(2)
 

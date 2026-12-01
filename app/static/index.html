@@ -364,6 +364,10 @@
   /* Domain Table Row */
   .dom-row { cursor: pointer; transition: background .12s; }
   .dom-row:hover { background: #f8faff; }
+  #domains-table th { padding: 7px 12px; font-size: 11.5px; }
+  #domains-table tr.dom-row td { padding: 7px 12px; }
+  .dom-row-name { font-weight: 600; font-size: 13.5px; color: var(--text); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; max-width: 100%; vertical-align: middle; }
+  .dom-row-btn { padding: 4px 10px !important; font-size: 12px !important; min-height: 26px !important; white-space: nowrap; }
 
   .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2.5px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
   .badge-ok { background: var(--success-soft); color: #059669; border: 1px solid rgba(16,185,129,.18); }
@@ -633,21 +637,25 @@
     }
     .mobile-fab.hidden { display: none !important; }
 
-    /* Mobile Domain List -> Stacked Cards */
+    /* Mobile Domain List -> Compact Single-Row Layout */
     #domains-table thead { display: none; }
     #domains-table, #domains-table tbody { display: block; width: 100%; }
     #domains-table tr.dom-row {
-      display: block; padding: 14px; border-bottom: 1px solid var(--border);
-      background: #fff;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 7px 10px; border-bottom: 1px solid #eef2f7; background: #fff;
     }
+    #domains-table tr.dom-row:last-child { border-bottom: none; }
     #domains-table tr.dom-row td {
-      display: block; padding: 4px 0; border-bottom: none; text-align: left !important;
+      display: flex; align-items: center; padding: 0; border-bottom: none; text-align: left !important;
     }
+    #domains-table tr.dom-row td:first-child { flex: 1; min-width: 0; overflow: hidden; }
+    #domains-table tr.dom-row td:nth-child(2) { flex-shrink: 0; }
     #domains-table tr.dom-row td.actions-cell {
-      margin-top: 8px; padding-top: 8px; border-top: 1px dashed #e2e8f0;
-      white-space: normal; display: flex; flex-wrap: wrap; gap: 6px;
+      margin-top: 0; padding-top: 0; border-top: none; flex-shrink: 0; white-space: nowrap;
     }
-    #domains-table tr.dom-row td.actions-cell button { flex: 1; min-width: 72px; }
+    #domains-table tr.dom-row .dom-row-name { font-size: 13px; }
+    #domains-table tr.dom-row .badge { font-size: 10.5px; padding: 1px 6px; }
+    #domains-table tr.dom-row .dom-row-btn { padding: 3px 8px !important; font-size: 11.5px !important; min-height: 25px !important; }
 
     /* Mobile DNS Records -> Clean Stacked Cards (Zero Truncation!) */
     #dns-records-table thead { display: none; }
@@ -670,10 +678,41 @@
     .fb-sub { flex: 0.9; min-width: 85px; max-width: none; }
     .fb-dom { width: 100%; flex: 1 0 100%; border-left: none !important; border-top: 1px solid #e2e8f0 !important; }
     .from-preview-bar { flex-direction: column; align-items: stretch; }
-    #cp-recent-sel { max-width: none !important; width: 100% !important; font-size: 14px !important; }
+    .recent-combo { max-width: none !important; width: 100% !important; }
+    .recent-combo-input { font-size: 14px !important; padding: 7px 28px 7px 10px !important; }
     .auth-wrap { padding: 14px; }
     .auth-card { padding: 22px 18px; }
   }
+
+  /* Searchable Recent Sender Combobox */
+  .recent-combo { position: relative; width: 240px; max-width: 100%; flex-shrink: 0; }
+  .recent-combo-input {
+    width: 100%; padding: 5px 26px 5px 9px !important; font-size: 12px !important;
+    border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; color: var(--text);
+  }
+  .recent-combo-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(79,70,229,.12); outline: none; }
+  .recent-combo-clear {
+    position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+    width: 18px; height: 18px; min-height: 18px; padding: 0; border: none; border-radius: 999px;
+    background: #e2e8f0; color: #475569; font-size: 10px; line-height: 1; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .recent-combo-clear:hover { background: #cbd5e1; color: #0f172a; transform: translateY(-50%); }
+  .recent-combo-menu {
+    position: absolute; left: 0; right: 0; top: calc(100% + 4px); max-height: 220px; overflow-y: auto;
+    background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 4px;
+    box-shadow: 0 14px 32px rgba(15,23,42,.16); z-index: 120; animation: fadeSlideIn .12s ease-out;
+  }
+  .recent-combo-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    width: 100%; border: none; background: transparent; text-align: left;
+    padding: 6px 8px; border-radius: 7px; font-size: 12px; color: #334155; cursor: pointer;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace; min-height: 28px;
+    word-break: break-all; justify-content: flex-start;
+  }
+  .recent-combo-item:hover, .recent-combo-item.active { background: var(--primary-soft); color: var(--primary); transform: none; }
+  .recent-combo-item mark { background: #fef08a; color: #0f172a; border-radius: 2px; padding: 0 1px; }
+  .recent-combo-empty { padding: 10px 8px; font-size: 12px; color: var(--muted); text-align: center; }
 
   /* Structured From Address Builder */
   .from-builder {
@@ -1825,9 +1864,13 @@
           <span>实际发件地址：<code id="cp-from-preview" style="color:var(--primary);background:var(--primary-soft);font-weight:600;">请填写前缀</code></span>
           <span id="cp-occupied-warn" class="hidden" style="display:inline-flex;align-items:center;gap:4px;padding:2.5px 10px;border-radius:999px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-size:11.5px;font-weight:600;">🟡 注意：此地址已被其他用户占用</span>
         </span>
-        <select id="cp-recent-sel" style="width:auto;max-width:230px;padding:4px 8px;font-size:12px;" onchange="applyRecentSender(this.value)">
-          <option value="">🕘 快速填充最近发件...</option>
-        </select>
+        <div id="cp-recent-wrap" class="recent-combo">
+          <input id="cp-recent-input" class="recent-combo-input" type="text" autocomplete="off"
+                 placeholder="🕘 搜索或选择最近发件..."
+                 onfocus="openRecentCombo()" oninput="filterRecentCombo()" onkeydown="onRecentComboKey(event)" />
+          <button type="button" id="cp-recent-clear" class="recent-combo-clear hidden" onclick="clearRecentCombo(event)" title="清空">✕</button>
+          <div id="cp-recent-menu" class="recent-combo-menu hidden"></div>
+        </div>
       </div>
     </div>
     <div id="cp-from-mailbox-wrap" class="hidden" style="margin-bottom:14px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -1995,7 +2038,7 @@ const S = {
   pagePos: 0, pageLimit: 50, totalMsgs: 0, hasMore: false,
   selectedMsgs: new Map(), selectAllScope: false,
   composeFiles: [], composeKeptAtts: [],
-  activeMsg: null, activeTab: 'webmail', recentSenders: [],
+  activeMsg: null, activeTab: 'webmail', recentSenders: [], recentSenderOptions: [], recentComboIdx: -1,
   selectedDomain: '', selectedDomainSubtab: 'rules', currentDnsRecords: [],
   pollTimer: null, showRawText: false,
 };
@@ -2359,10 +2402,7 @@ async function refreshCoreData(skipStatus=false) {
       cpDomSel.innerHTML = selfRes.domain
         ? `<option value="${esc(selfRes.domain)}">${esc(selfRes.domain)}</option>`
         : '<option value="">无可用域名</option>';
-      const recSel = document.getElementById('cp-recent-sel');
-      const uniqRec = [...new Set([selfRes.email, ...S.recentSenders])];
-      recSel.innerHTML = '<option value="">🕘 快速填充最近发件...</option>' +
-        uniqRec.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+      S.recentSenderOptions = [...new Set([selfRes.email, ...S.recentSenders].filter(Boolean))];
     }
     return;
   }
@@ -2391,11 +2431,8 @@ async function refreshCoreData(skipStatus=false) {
     : '<option value="">请先添加域名</option>';
   if (prevDom && S.domains.some(d => d.domain === prevDom)) cpDomSel.value = prevDom;
 
-  // Populate recent senders quick-fill dropdown
-  const recSel = document.getElementById('cp-recent-sel');
-  const uniqRec = [...new Set([...S.recentSenders, ...S.mailboxes.map(m => m.email)])];
-  recSel.innerHTML = '<option value="">🕘 快速填充最近发件...</option>' +
-    uniqRec.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+  // Cache deduplicated recent senders list for searchable combobox
+  S.recentSenderOptions = [...new Set([...S.recentSenders, ...S.mailboxes.map(m => m.email)].filter(Boolean))];
 }
 
 function toggleMobileSidebar() { document.body.classList.toggle('sidebar-open'); }
@@ -3417,13 +3454,125 @@ function updateComposePreview() {
   }
 }
 
+function _highlightMatch(text, query) {
+  if (!query) return esc(text);
+  const idx = text.toLowerCase().indexOf(query.toLowerCase());
+  if (idx < 0) return esc(text);
+  return esc(text.slice(0, idx)) + '<mark>' + esc(text.slice(idx, idx + query.length)) + '</mark>' + esc(text.slice(idx + query.length));
+}
+
+function getFilteredRecentSenders(query) {
+  const all = S.recentSenderOptions || [];
+  const q = (query || '').trim().toLowerCase();
+  if (!q) return all;
+  return all.filter(a => a.toLowerCase().includes(q));
+}
+
+function renderRecentComboMenu() {
+  const inp = document.getElementById('cp-recent-input');
+  const menu = document.getElementById('cp-recent-menu');
+  const clr = document.getElementById('cp-recent-clear');
+  if (!inp || !menu) return;
+  const q = (inp.value || '').trim();
+  if (clr) clr.classList.toggle('hidden', !q);
+  const items = getFilteredRecentSenders(q);
+  if (S.recentComboIdx >= items.length) S.recentComboIdx = items.length ? 0 : -1;
+  if (!items.length) {
+    const canDirectUse = q.includes('@') && q.split('@')[1] && S.domains.some(d => {
+      const dom = q.split('@')[1].toLowerCase();
+      return dom === d.domain.toLowerCase() || dom.endsWith('.' + d.domain.toLowerCase());
+    });
+    menu.innerHTML = canDirectUse
+      ? `<button type="button" class="recent-combo-item active" onmousedown="event.preventDefault();applyRecentSender('${escJs(q)}')">✨ 直接填入：${esc(q)}</button>`
+      : '<div class="recent-combo-empty">无匹配的最近发件地址</div>';
+    return;
+  }
+  menu.innerHTML = items.map((addr, i) => `
+    <button type="button" class="recent-combo-item ${i === S.recentComboIdx ? 'active' : ''}"
+            onmousedown="event.preventDefault();applyRecentSender('${escJs(addr)}')"
+            onmouseenter="S.recentComboIdx=${i}">${_highlightMatch(addr, q)}</button>
+  `).join('');
+}
+
+function openRecentCombo() {
+  const menu = document.getElementById('cp-recent-menu');
+  if (!menu) return;
+  S.recentComboIdx = -1;
+  renderRecentComboMenu();
+  menu.classList.remove('hidden');
+}
+
+function closeRecentCombo() {
+  const menu = document.getElementById('cp-recent-menu');
+  if (menu) menu.classList.add('hidden');
+  S.recentComboIdx = -1;
+}
+
+function filterRecentCombo() {
+  const menu = document.getElementById('cp-recent-menu');
+  if (menu) menu.classList.remove('hidden');
+  S.recentComboIdx = 0;
+  renderRecentComboMenu();
+}
+
+function clearRecentCombo(ev) {
+  if (ev) ev.stopPropagation();
+  const inp = document.getElementById('cp-recent-input');
+  if (inp) { inp.value = ''; inp.focus(); }
+  S.recentComboIdx = -1;
+  renderRecentComboMenu();
+}
+
+function onRecentComboKey(ev) {
+  const menu = document.getElementById('cp-recent-menu');
+  const inp = document.getElementById('cp-recent-input');
+  if (!menu || !inp) return;
+  if (ev.key === 'Escape') { closeRecentCombo(); inp.blur(); return; }
+  const items = getFilteredRecentSenders(inp.value);
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    if (menu.classList.contains('hidden')) openRecentCombo();
+    if (items.length) {
+      S.recentComboIdx = (S.recentComboIdx + 1) % items.length;
+      renderRecentComboMenu();
+      const act = menu.querySelector('.recent-combo-item.active');
+      if (act) act.scrollIntoView({ block: 'nearest' });
+    }
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    if (items.length) {
+      S.recentComboIdx = (S.recentComboIdx <= 0 ? items.length : S.recentComboIdx) - 1;
+      renderRecentComboMenu();
+      const act = menu.querySelector('.recent-combo-item.active');
+      if (act) act.scrollIntoView({ block: 'nearest' });
+    }
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    if (items.length) {
+      const idx = S.recentComboIdx >= 0 && S.recentComboIdx < items.length ? S.recentComboIdx : 0;
+      applyRecentSender(items[idx]);
+    } else if (inp.value.trim().includes('@')) {
+      applyRecentSender(inp.value.trim());
+    }
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const wrap = document.getElementById('cp-recent-wrap');
+  if (wrap && !wrap.contains(e.target)) closeRecentCombo();
+});
+
 function applyRecentSender(val) {
   if (!val) return;
   const p = parseFromAddress(val);
   document.getElementById('cp-prefix').value = p.prefix;
   document.getElementById('cp-subdomain').value = p.subdomain;
   if (p.domain) document.getElementById('cp-domain').value = p.domain;
-  document.getElementById('cp-recent-sel').value = '';
+  const inp = document.getElementById('cp-recent-input');
+  if (inp) inp.value = '';
+  const clr = document.getElementById('cp-recent-clear');
+  if (clr) clr.classList.add('hidden');
+  closeRecentCombo();
   updateComposePreview();
 }
 
@@ -3524,7 +3673,11 @@ function openCompose(preset={}) {
     document.getElementById('cp-prefix').value = parsed.prefix;
     document.getElementById('cp-subdomain').value = parsed.subdomain;
     if (parsed.domain) document.getElementById('cp-domain').value = parsed.domain;
-    document.getElementById('cp-recent-sel').value = '';
+    const recInp = document.getElementById('cp-recent-input');
+    if (recInp) recInp.value = '';
+    const recClr = document.getElementById('cp-recent-clear');
+    if (recClr) recClr.classList.add('hidden');
+    closeRecentCombo();
     updateComposePreview();
   }
 
@@ -3776,11 +3929,11 @@ async function renderDomainsList() {
     }
     return `<tr class="dom-row" onclick="navigateHash('${href}')">
       <td style="vertical-align:middle;">
-        <a href="${href}" onclick="event.stopPropagation()" style="font-weight:700;font-size:15px;color:var(--text);text-decoration:none;">🌐 ${esc(d.domain)}</a>
+        <a class="dom-row-name" href="${href}" onclick="event.stopPropagation()" title="${esc(d.domain)}">🌐 ${esc(d.domain)}</a>
       </td>
       <td style="vertical-align:middle;">${statusHtml}</td>
       <td class="actions-cell" style="vertical-align:middle;" onclick="event.stopPropagation()">
-        <a class="btn-link btn-primary btn-sm" href="${href}">${superAdm ? '进入管理 →' : '👤 管理用户 →'}</a>
+        <a class="btn-link btn-primary btn-sm dom-row-btn" href="${href}">${superAdm ? '进入管理 →' : '👤 管理用户 →'}</a>
       </td>
     </tr>`;
   }).join('');
@@ -4347,17 +4500,24 @@ async function loadSecurityTab() {
           headers: { Authorization: 'Bearer <你的API_TOKEN>' }
         }
       }
-    }, null, 2) + `\n\n// 已内置 6 个 MCP 工具：\n// 1. wildmail_list_domains          列出全部已托管域名\n// 2. wildmail_send_mail             任意前缀/子域或自动随机地址发信\n// 3. wildmail_list_messages         跨全部域名查信与搜索（默认含垃圾箱）\n// 4. wildmail_read_message          读取单封正文（自动跨域定位）\n// 5. wildmail_get_verification_code 一键提取最新验证码/链接（支持轮询等待）\n// 6. wildmail_message_action        已读/未读/星标/移动/删除`;
+    }, null, 2) + `\n\n// 已内置 7 个 MCP 工具：\n// 1. wildmail_list_domains          列出全部已托管域名\n// 2. wildmail_send_mail             任意前缀/子域或自动随机地址发信（支持 attachments Base64/纯文本附件）\n// 3. wildmail_list_messages         跨全部域名查信与搜索（默认含垃圾箱）\n// 4. wildmail_read_message          读取单封正文与附件列表（自动跨域定位）\n// 5. wildmail_download_attachment   下载单封邮件的指定附件（自动跨域定位）\n// 6. wildmail_get_verification_code 一键提取最新验证码/链接（支持轮询等待）\n// 7. wildmail_message_action        已读/未读/星标/移动/删除`;
 
     document.getElementById('api-curl-demo').textContent = `# 1. 列出全部已托管域名
 curl "${location.origin}/api/v1/domains" \\
   -H "Authorization: Bearer <你的API_TOKEN>"
 
-# 2. 任意前缀/子域发信（也支持 random_prefix/random_subdomain 自动生成）
+# 2A. 任意前缀/子域发信（JSON 支持 Base64 或 content_text 附件）
 curl -X POST "${location.origin}/api/v1/mail/send" \\
   -H "Authorization: Bearer <你的API_TOKEN>" \\
   -H "Content-Type: application/json" \\
-  -d '{"from_addr":"bot@sub.${dom}","to":"target@gmail.com","subject":"Hello","body_text":"来自任意子域的邮件"}'
+  -d '{"from_addr":"bot@sub.${dom}","to":"target@gmail.com","subject":"Hello","body_text":"来自任意子域的邮件","attachments":[{"filename":"note.txt","content_type":"text/plain","content_base64":"SGVsbG8gV2lsZE1haWw="}]}'
+
+# 2B. 也可直接 multipart/form-data 上传本地文件附件（无需手动 Base64）
+curl -X POST "${location.origin}/api/v1/mail/send" \\
+  -H "Authorization: Bearer <你的API_TOKEN>" \\
+  -F "domain=${dom}" -F "random_prefix=true" -F "random_subdomain=true" \\
+  -F "to=target@gmail.com" -F "subject=带附件测试" -F "body_text=请查收附件" \\
+  -F "files=@/path/to/report.pdf" -F "files=@/path/to/image.png"
 
 # 3. 跨全部域名查信（默认扫全部域名收件箱+垃圾箱，支持 to/sender/search/include_body）
 curl "${location.origin}/api/v1/mail/messages?limit=20&include_body=true" \\
@@ -4367,20 +4527,24 @@ curl "${location.origin}/api/v1/mail/messages?limit=20&include_body=true" \\
 curl "${location.origin}/api/v1/mail/latest-code?to=sub.${dom}&wait_seconds=20" \\
   -H "Authorization: Bearer <你的API_TOKEN>"
 
-# 5. 读取单封完整正文（自动跨全部域名定位，无需传邮箱）
+# 5. 读取单封完整正文与下载附件（均自动跨全部域名定位）
 curl "${location.origin}/api/v1/mail/messages/<MSG_ID>" \\
+  -H "Authorization: Bearer <你的API_TOKEN>"
+curl -L -o attachment.bin "${location.origin}/api/v1/mail/messages/<MSG_ID>/attachments/<BLOB_ID>" \\
   -H "Authorization: Bearer <你的API_TOKEN>"`;
 
     document.getElementById('ai-skill-demo').textContent = `# 将仓库内 integrations/wildmail-skill/ 复制到你的 Agent skills 目录，并设置：
 export WILDMAIL_URL="${location.origin}"
 export WILDMAIL_TOKEN="<你的API_TOKEN>"
 
-# 跨全部域名查信 / 一键提取验证码 / 随机泛子域发信：
+# 跨全部域名查信 / 验证码 / 附件收发 / 随机泛子域发信：
 python wildmail_cli.py domains
 python wildmail_cli.py list --limit 10 --include-body
 python wildmail_cli.py code --to "sub.${dom}" --wait 30
 python wildmail_cli.py send --domain "${dom}" --random-prefix --random-subdomain \\
-  --to "target@gmail.com" --subject "Hello" --text "测试邮件"`;
+  --to "target@gmail.com" --subject "Hello" --text "测试邮件" \\
+  --attach /path/to/report.pdf --attach /path/to/image.png
+python wildmail_cli.py download <MSG_ID> <BLOB_ID> -o ./downloaded.pdf`;
   } catch (e) { toast(e.message, 'err'); }
 }
 

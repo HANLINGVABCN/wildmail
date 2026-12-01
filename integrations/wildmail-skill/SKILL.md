@@ -33,10 +33,22 @@ python scripts/wildmail_cli.py send \
   --subject "Hello" \
   --text "Sent from WildMail"
 
-# Auto-generate random prefix & subdomain on a managed domain:
+# Auto-generate random prefix & subdomain on a managed domain (with optional file attachments):
 python scripts/wildmail_cli.py send \
   --domain "example.com" --random-prefix --random-subdomain \
-  --to "target@gmail.com" --subject "Random Test" --text "Hi"
+  --to "target@gmail.com" --subject "Report" --text "See attached" \
+  --attach /path/to/report.pdf --attach /path/to/chart.png
+
+# REST API Base64 attachment example (POST ${WILDMAIL_URL}/api/v1/mail/send):
+# {
+#   "from_addr": "bot@sub.example.com",
+#   "to": "target@gmail.com",
+#   "subject": "With Attachment",
+#   "body_text": "See attached.",
+#   "attachments": [
+#     {"filename": "hello.txt", "content_type": "text/plain", "content_base64": "SGVsbG8gV2lsZE1haWw="}
+#   ]
+# }
 
 # 3. Search messages across ALL hosted domains (includes inbox + junk by default)
 python scripts/wildmail_cli.py list --limit 20
@@ -45,8 +57,9 @@ python scripts/wildmail_cli.py list --to "vip.example.com" --search "verify" --i
 # 4. One-command OTP / verification code & link extraction (with optional wait)
 python scripts/wildmail_cli.py code --to "signup@sub.example.com" --wait 30
 
-# 5. Read full message by ID (auto-locates across ALL domains)
+# 5. Read full message by ID (auto-locates across ALL domains) & download attachment
 python scripts/wildmail_cli.py read <msg_id>
+python scripts/wildmail_cli.py download <msg_id> <blob_id> -o ./output.pdf
 
 # 6. Message actions (mark read/unread, star, move, delete)
 python scripts/wildmail_cli.py action <msg_id> --seen true --move inbox

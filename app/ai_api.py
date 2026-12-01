@@ -20,6 +20,7 @@ import email.utils
 import hashlib
 import html as html_lib
 import json
+import mimetypes
 import re
 import secrets
 import string
@@ -443,8 +444,9 @@ async def _find_message_across_mailboxes(
 
 class AttachmentB64(BaseModel):
     filename: str
-    content_base64: str
-    content_type: str = "application/octet-stream"
+    content_base64: str = ""
+    content_text: str = ""
+    content_type: str = ""
 
 
 class ApiSendReq(BaseModel):
@@ -494,11 +496,20 @@ async def _execute_send_mail(stalwart: StalwartClient, req: ApiSendReq) -> dict[
 
     atts: list[tuple[str, bytes, str]] = []
     for a in req.attachments or []:
-        try:
-            raw = base64.b64decode(a.content_base64)
-            atts.append((a.filename, raw, a.content_type or "application/octet-stream"))
-        except Exception:
-            raise HTTPException(status_code=400, detail=f"附件 {a.filename} 的 base64 编码无效")
+        fname = (a.filename or "").strip() or "attachment"
+        ctype = (a.content_type or "").strip() or (mimetypes.guess_type(fname)[0] or "application/octet-stream")
+        if a.content_base64:
+            try:
+                raw = base64.b64decode(a.content_base64)
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"附件 {fname} 的 base64 编码无效")
+        elif a.content_text != "":
+            raw = a.content_text.encode("utf-8")
+            if not a.content_type:
+                ctype = mimetypes.guess_type(fname)[0] or "text/plain; charset=utf-8"
+        else:
+            raise HTTPException(status_code=400, detail=f"附件 {fname} 缺少 content_base64 或 content_text")
+        atts.append((fname, raw, ctype))
 
     try:
         res = await stalwart.send_mail_smtp_and_archive(
@@ -611,7 +622,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "wildmail_send_mail",
-        "description": "通过 WildMail 发送邮件，支持任意前缀与任意多级子域发信（自动主域 DKIM 签名并归档至已发送）。可直接传 from_addr，也可仅传 prefix/subdomain/domain 或设 random_prefix/random_subdomain 自动生成发件地址。",
+        "description": "通过 WildMail 发送邮件，支持任意前缀与任意多级子域发信（自动主域 DKIM 签名并归档至已发送），并支持携带任意附件（Base64 或纯文本）。可直接传 from_addr，也可仅传 prefix/subdomain/domain 或设 random_prefix/random_subdomain 自动生成发件地址。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -623,10 +634,26 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "random_subdomain": {"type": "boolean", "description": "是否随机生成子域"},
                 "to": {"type": "string", "description": "收件人邮箱，多个用逗号分隔"},
                 "cc": {"type": "string", "description": "抄送邮箱（可选，多个用逗号分隔）"},
+                "bcc": {"type": "string", "description": "密送邮箱（可选，多个用逗号分隔）"},
                 "subject": {"type": "string", "description": "邮件主题"},
                 "body_text": {"type": "string", "description": "纯文本正文"},
                 "body_html": {"type": "string", "description": "HTML 正文（可选）"},
                 "in_reply_to": {"type": "string", "description": "回复原邮件的 Message-ID（可选）"},
+                "references": {"type": "string", "description": "邮件线程 References 头（可选）"},
+                "attachments": {
+                    "type": "array",
+                    "description": "可选附件列表，每项提供 filename 与 content_base64（二进制文件）或 content_text（纯文本文件），content_type 可留空自动推断",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "filename": {"type": "string", "description": "附件文件名（如 report.pdf / data.csv）"},
+                            "content_base64": {"type": "string", "description": "附件内容的 Base64 编码"},
+                            "content_text": {"type": "string", "description": "纯文本附件内容（未传 content_base64 时可用）"},
+                            "content_type": {"type": "string", "description": "MIME 类型（可选，留空自动按扩展名推断）"},
+                        },
+                        "required": ["filename"],
+                    },
+                },
             },
             "required": ["to", "subject"],
         },
@@ -695,6 +722,19 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["msg_id"],
         },
     },
+    {
+        "name": "wildmail_download_attachment",
+        "description": "下载指定邮件中的某个附件（由 wildmail_read_message 返回的 attachments[].blobId），返回 Base64 内容与纯文本预览（文本类附件）。自动跨全部域名定位邮件。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "msg_id": {"type": "string", "description": "所属邮件 ID"},
+                "blob_id": {"type": "string", "description": "附件的 blobId（由 wildmail_read_message 返回）"},
+                "mailbox_email": {"type": "string", "description": "所属邮箱账号（可选，不传则自动跨域定位）"},
+            },
+            "required": ["msg_id", "blob_id"],
+        },
+    },
 ]
 
 
@@ -708,7 +748,60 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
         return _list_domains_summary()
 
     @router.post("/api/v1/mail/send", tags=["WildMail AI API"])
-    async def api_v1_send(req: ApiSendReq, tok: dict = Depends(require_api_token)) -> dict[str, Any]:
+    async def api_v1_send(request: Request, tok: dict = Depends(require_api_token)) -> dict[str, Any]:
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" in ctype or "application/x-www-form-urlencoded" in ctype:
+            form = await request.form()
+
+            def _fstr(key: str, default: str = "") -> str:
+                v = form.get(key)
+                return str(v) if isinstance(v, str) else default
+
+            def _fbool(key: str) -> bool:
+                return _fstr(key).strip().lower() in ("1", "true", "yes", "on")
+
+            raw_atts: list[AttachmentB64] = []
+            for field_name in ("files", "file", "attachments", "attachment"):
+                for item in form.getlist(field_name):
+                    if hasattr(item, "read") and hasattr(item, "filename"):
+                        raw = await item.read()
+                        fname = (getattr(item, "filename", None) or "").strip() or "attachment"
+                        mime = (getattr(item, "content_type", None) or "").strip() or (
+                            mimetypes.guess_type(fname)[0] or "application/octet-stream"
+                        )
+                        raw_atts.append(
+                            AttachmentB64(
+                                filename=fname,
+                                content_type=mime,
+                                content_base64=base64.b64encode(raw).decode("ascii"),
+                            )
+                        )
+            req = ApiSendReq(
+                from_addr=_fstr("from_addr") or _fstr("from"),
+                prefix=_fstr("prefix"),
+                subdomain=_fstr("subdomain"),
+                domain=_fstr("domain"),
+                random_prefix=_fbool("random_prefix"),
+                random_subdomain=_fbool("random_subdomain"),
+                to=_fstr("to"),
+                cc=_fstr("cc") or None,
+                bcc=_fstr("bcc") or None,
+                subject=_fstr("subject"),
+                body_text=_fstr("body_text") or _fstr("text"),
+                body_html=_fstr("body_html") or _fstr("html"),
+                in_reply_to=_fstr("in_reply_to"),
+                references=_fstr("references"),
+                attachments=raw_atts,
+            )
+        else:
+            try:
+                body = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="请求体必须是有效的 JSON 或 multipart/form-data")
+            try:
+                req = ApiSendReq.model_validate(body)
+            except Exception as e:
+                raise HTTPException(status_code=422, detail=f"请求参数校验失败: {e}")
         return await _execute_send_mail(stalwart, req)
 
     @router.get("/api/v1/mail/messages", tags=["WildMail AI API"])
@@ -792,6 +885,29 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
             "message": msg,
         }
 
+    @router.get("/api/v1/mail/messages/{msg_id}/attachments/{blob_id}", tags=["WildMail AI API"])
+    async def api_v1_download_attachment(
+        msg_id: str,
+        blob_id: str,
+        mailbox_email: str = "",
+        tok: dict = Depends(require_api_token),
+    ) -> Response:
+        mb, msg = await _find_message_across_mailboxes(stalwart, msg_id, mailbox_email=mailbox_email, mark_seen=False)
+        att = next((a for a in (msg.get("attachments") or []) if a.get("blobId") == blob_id), None)
+        if not att:
+            raise HTTPException(status_code=404, detail=f"邮件 {msg_id} 中未找到附件 {blob_id}")
+        fname = (att.get("name") or "attachment").strip() or "attachment"
+        ctype = (att.get("type") or "").strip() or (mimetypes.guess_type(fname)[0] or "application/octet-stream")
+        pwd = db.decrypt_str(mb["password_enc"])
+        raw, real_ct = await stalwart.download_blob(mb["email"], pwd, blob_id, name=fname, content_type=ctype)
+        from urllib.parse import quote
+        disp = f"attachment; filename*=UTF-8''{quote(fname)}"
+        return Response(
+            content=raw,
+            media_type=real_ct or ctype,
+            headers={"Content-Disposition": disp, "X-Content-Type-Options": "nosniff"},
+        )
+
     @router.post("/api/v1/mail/messages/{msg_id}/action", tags=["WildMail AI API"])
     async def api_v1_message_action(
         msg_id: str,
@@ -823,6 +939,8 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
             return _list_domains_summary()
 
         if name == "wildmail_send_mail":
+            raw_atts = args.get("attachments") or []
+            parsed_atts = [AttachmentB64.model_validate(x) for x in raw_atts] if isinstance(raw_atts, list) else []
             req = ApiSendReq(
                 from_addr=args.get("from_addr") or args.get("from") or "",
                 prefix=args.get("prefix") or "",
@@ -837,6 +955,8 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
                 body_text=args.get("body_text") or args.get("text") or "",
                 body_html=args.get("body_html") or args.get("html") or "",
                 in_reply_to=args.get("in_reply_to") or "",
+                references=args.get("references") or "",
+                attachments=parsed_atts,
             )
             return await _execute_send_mail(stalwart, req)
 
@@ -916,6 +1036,38 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
                 destroy=bool(args.get("destroy", False)),
             )
             return {"ok": True, "domain": mb["domain"], "mailbox_email": mb["email"], "result": res}
+
+        if name == "wildmail_download_attachment":
+            msg_id = str(args.get("msg_id") or "").strip()
+            blob_id = str(args.get("blob_id") or "").strip()
+            if not msg_id or not blob_id:
+                raise HTTPException(status_code=400, detail="缺少 msg_id 或 blob_id")
+            mb, msg = await _find_message_across_mailboxes(
+                stalwart, msg_id, mailbox_email=args.get("mailbox_email") or "", mark_seen=False
+            )
+            att = next((a for a in (msg.get("attachments") or []) if a.get("blobId") == blob_id), None)
+            if not att:
+                raise HTTPException(status_code=404, detail=f"邮件 {msg_id} 中未找到附件 {blob_id}")
+            fname = (att.get("name") or "attachment").strip() or "attachment"
+            ctype = (att.get("type") or "").strip() or (mimetypes.guess_type(fname)[0] or "application/octet-stream")
+            pwd = db.decrypt_str(mb["password_enc"])
+            raw, real_ct = await stalwart.download_blob(mb["email"], pwd, blob_id, name=fname, content_type=ctype)
+            if len(raw) > 8 * 1024 * 1024:
+                raise HTTPException(status_code=413, detail="附件超过 MCP 8MB 返回限制，请改用 REST /api/v1/mail/messages/{msg_id}/attachments/{blob_id} 下载")
+            out_att: dict[str, Any] = {
+                "msg_id": msg_id,
+                "blob_id": blob_id,
+                "filename": fname,
+                "content_type": real_ct or ctype,
+                "size": len(raw),
+                "content_base64": base64.b64encode(raw).decode("ascii"),
+            }
+            if (real_ct or ctype).startswith("text/") or fname.lower().endswith((".txt", ".md", ".json", ".csv", ".log", ".xml", ".yaml", ".yml")):
+                try:
+                    out_att["content_text"] = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    pass
+            return out_att
 
         raise HTTPException(status_code=404, detail=f"未知 MCP 工具: {name}")
 
