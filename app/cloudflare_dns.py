@@ -154,7 +154,7 @@ class CloudflareClient:
 
 
 def merge_dmarc_record(existing_txt: str, desired_txt: str) -> str:
-    """Merge an existing DMARC record with WildMail's desired DMARC template, preserving Cloudflare DMARC Management / custom rua URIs and custom policy tags."""
+    """Merge an existing DMARC record with WildMail's desired DMARC template, preserving Cloudflare DMARC Management / custom rua URIs and custom policy tags without injecting postmaster@ spam."""
     ex = (existing_txt or "").strip().strip('"')
     ds = (desired_txt or "").strip().strip('"')
     if not ex or not ex.lower().startswith("v=dmarc1"):
@@ -175,15 +175,28 @@ def merge_dmarc_record(existing_txt: str, desired_txt: str) -> str:
     ex_map = {k: v for k, v in ex_tags}
     ds_map = {k: v for k, v in ds_tags}
 
-    # Merge rua URIs (preserving existing third-party / Cloudflare dmarc-reports URIs first, then desired)
+    # Preserve existing rua URIs cleanly; if Cloudflare DMARC Management or another external
+    # collector is configured, do not append (and auto-clean) redundant mailto:postmaster@ addresses.
+    ex_ruas = [u.strip() for u in ex_map.get("rua", "").split(",") if u.strip()]
+    ds_ruas = [u.strip() for u in ds_map.get("rua", "").split(",") if u.strip()]
+    has_external_rua = any("dmarc-reports.cloudflare.net" in u.lower() for u in ex_ruas)
+    if ex_ruas:
+        rua_source = (
+            [u for u in ex_ruas if not u.lower().startswith("mailto:postmaster@")]
+            if has_external_rua
+            else ex_ruas
+        )
+        if not rua_source:
+            rua_source = ex_ruas
+    else:
+        rua_source = ds_ruas
+
     rua_list: list[str] = []
     seen_rua: set[str] = set()
-    for src in (ex_map.get("rua", ""), ds_map.get("rua", "")):
-        for uri in src.split(","):
-            u = uri.strip()
-            if u and u.lower() not in seen_rua:
-                seen_rua.add(u.lower())
-                rua_list.append(u)
+    for u in rua_source:
+        if u and u.lower() not in seen_rua:
+            seen_rua.add(u.lower())
+            rua_list.append(u)
 
     # Start from existing tags (preserving custom p/sp/ruf/fo/pct/ri) while ensuring relaxed adkim/aspf for wildcard subdomains
     merged_keys: list[str] = []
@@ -196,6 +209,8 @@ def merge_dmarc_record(existing_txt: str, desired_txt: str) -> str:
         merged_map[k] = v
 
     for k, v in ds_tags:
+        if k == "rua":
+            continue
         if k not in merged_map:
             merged_keys.append(k)
             merged_map[k] = v
@@ -204,6 +219,9 @@ def merge_dmarc_record(existing_txt: str, desired_txt: str) -> str:
         if "rua" not in merged_map:
             merged_keys.append("rua")
         merged_map["rua"] = ",".join(rua_list)
+    elif "rua" in merged_map:
+        merged_keys = [k for k in merged_keys if k != "rua"]
+        merged_map.pop("rua", None)
 
     # Ensure v=DMARC1 is always first
     ordered = ["v"] + [k for k in merged_keys if k != "v"]
@@ -235,7 +253,7 @@ def build_expected_dns_records(
         return fqdn
 
     spf_val = f"v=spf1 ip4:{public_ip} mx ~all" if public_ip else f"v=spf1 mx a:{host} ~all"
-    dmarc_val = f"v=DMARC1; p=none; sp=none; adkim=r; aspf=r; rua=mailto:postmaster@{dom}"
+    dmarc_val = "v=DMARC1; p=none; sp=none; adkim=r; aspf=r"
 
     records: list[dict[str, Any]] = [
         {
