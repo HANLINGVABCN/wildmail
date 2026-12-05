@@ -1,6 +1,6 @@
 # WildMail — 全中文开箱即用泛子域自建邮局
 
-基于 **Stalwart Mail Server v1.x** + **WildMail 全中文管理面板、泛子域网页邮箱、4 级权限与邀请码注册系统、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **2 个容器**（常驻内存约 250MB），支持 **交互式一键部署**、**GHCR 官方多架构镜像（`amd64` / `arm64`）** 与 **源码本地构建**。
+基于 **Stalwart Mail Server v1.x** + **内置纯内网 Unbound 递归 DNS（保障 Spamhaus/DBL/URIBL 反垃圾黑名单不被公共 DNS 限流）** + **WildMail 全中文管理面板、泛子域网页邮箱、4 级权限与邀请码注册系统、跨全域名 HTTP API 与内置 MCP 服务端**，仅需 **3 个轻量容器**（总常驻内存约 265MB），支持 **交互式一键部署**、**GHCR 官方多架构镜像（`amd64` / `arm64`）** 与 **源码本地构建**。
 
 ---
 
@@ -45,10 +45,20 @@ nano docker-compose.yml
 
 ```yaml
 services:
+  unbound:
+    image: klutchell/unbound:latest
+    container_name: wildmail-unbound
+    restart: unless-stopped
+    # 纯内网本地递归 DNS（不暴露宿主机 53 端口），供 Stalwart 实时查询 Spamhaus/DBL/URIBL
+    networks:
+      - wildmail-net
+
   stalwart:
     image: stalwartlabs/stalwart:latest
     container_name: wildmail-stalwart
     restart: unless-stopped
+    depends_on:
+      - unbound
     environment:
       - STALWART_RECOVERY_ADMIN=admin:wildmail-internal-admin-change-me
     ports:
@@ -72,6 +82,7 @@ services:
     restart: unless-stopped
     depends_on:
       - stalwart
+      - unbound
     environment:
       - WILDMAIL_ADMIN_USER=admin                    # 首次部署必填：网页管理员账号（至少 2 位）
       - WILDMAIL_ADMIN_PASS=change-me-strong-pass    # 首次部署必填：网页管理员密码（至少 6 位）

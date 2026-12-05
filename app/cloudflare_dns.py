@@ -568,15 +568,86 @@ def _check_ptr_and_rbl_sync(public_ip: str, mail_hostname: str) -> dict[str, Any
     }
 
 
-async def run_server_health_check(mail_hostname: str = "") -> dict[str, Any]:
+def _check_dnsbl_resolver_sync(dns_host: str = "unbound", dns_port: int = 53) -> dict[str, Any]:
+    """Verify whether Spamhaus ZEN/DBL and URIBL queries succeed (not blocked by public open resolvers)."""
+    mode = "system"
+    target_ip = ""
+    resolver = dns.resolver.Resolver(configure=True)
+    if dns_host:
+        try:
+            infos = socket.getaddrinfo(dns_host, dns_port, socket.AF_INET, socket.SOCK_DGRAM)
+            if infos:
+                target_ip = infos[0][4][0]
+                resolver = dns.resolver.Resolver(configure=False)
+                resolver.nameservers = [target_ip]
+                resolver.port = int(dns_port)
+                mode = "unbound"
+        except Exception:
+            pass
+    resolver.timeout = 4.0
+    resolver.lifetime = 5.0
+
+    def _probe(qname: str) -> list[str]:
+        try:
+            return [str(x).rstrip(".") for x in resolver.resolve(qname, "A")]
+        except Exception:
+            return []
+
+    zen = _probe("2.0.0.127.zen.spamhaus.org")
+    dbl = _probe("dbltest.com.dbl.spamhaus.org")
+    uribl = _probe("test.uribl.com.multi.uribl.com")
+
+    zen_blocked = any(ip.startswith("127.255.255.") for ip in zen)
+    zen_ok = any(ip in ("127.0.0.2", "127.0.0.4", "127.0.0.10") for ip in zen) and not zen_blocked
+    dbl_blocked = any(ip.startswith("127.255.255.") for ip in dbl)
+    dbl_ok = ("127.0.1.2" in dbl) and not dbl_blocked
+    uribl_blocked = ("127.0.0.1" in uribl) or (not uribl)
+    uribl_ok = any(ip != "127.0.0.1" and ip.startswith("127.0.0.") for ip in uribl)
+
+    all_ok = zen_ok and dbl_ok and uribl_ok
+    if all_ok:
+        detail = (
+            f"内置 Unbound 本地递归正常 ({target_ip}:{dns_port})，Spamhaus ZEN / DBL / URIBL 全部畅通"
+            if mode == "unbound"
+            else "当前本地递归 DNS 正常，Spamhaus ZEN / DBL / URIBL 全部畅通"
+        )
+    elif zen_blocked or dbl_blocked or uribl_blocked:
+        detail = (
+            "当前走公共 DNS，Spamhaus / URIBL 查询已被限流拦截（反垃圾黑名单受限），建议启用 docker-compose 内置 unbound 容器"
+            if mode != "unbound"
+            else f"已发现 Unbound ({target_ip}:{dns_port}) 但部分黑名单探针受限，请检查出口 IP 或容器网络"
+        )
+    else:
+        detail = "反垃圾黑名单探针超时或未返回预期结果，请检查服务器出站 UDP/53 连通性"
+
+    return {
+        "ok": all_ok,
+        "mode": mode,
+        "resolver": f"{target_ip}:{dns_port}" if target_ip else "system",
+        "detail": detail,
+        "checks": [
+            {"name": "Spamhaus ZEN", "ok": zen_ok, "blocked": zen_blocked, "result": zen},
+            {"name": "Spamhaus DBL", "ok": dbl_ok, "blocked": dbl_blocked, "result": dbl},
+            {"name": "URIBL", "ok": uribl_ok, "blocked": uribl_blocked, "result": uribl},
+        ],
+    }
+
+
+async def run_server_health_check(
+    mail_hostname: str = "",
+    dns_host: str = "unbound",
+    dns_port: int = 53,
+) -> dict[str, Any]:
     ip = await detect_public_ip()
     p25_task = asyncio.to_thread(_test_port25_sync)
     ptr_task = asyncio.to_thread(_check_ptr_and_rbl_sync, ip, mail_hostname)
-    p25, ptr_rbl = await asyncio.gather(p25_task, ptr_task)
+    dnsbl_task = asyncio.to_thread(_check_dnsbl_resolver_sync, dns_host, dns_port)
+    p25, ptr_rbl, dnsbl_res = await asyncio.gather(p25_task, ptr_task, dnsbl_task)
     return {
         "public_ip": ip,
         "mail_hostname": mail_hostname,
         "port25": p25,
         "ptr": ptr_rbl["ptr"],
         "rbl": ptr_rbl["rbl"],
+        "dnsbl_resolver": dnsbl_res,
     }

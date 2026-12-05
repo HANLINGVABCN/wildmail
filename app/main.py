@@ -283,6 +283,11 @@ async def _stalwart_blocklist_bg_loop() -> None:
     await asyncio.sleep(15)
     while True:
         try:
+            if await stalwart.is_bootstrapped():
+                try:
+                    await stalwart.ensure_local_dns_resolver()
+                except Exception:
+                    pass
             if ip_guard.get_config().get("sync_stalwart_blocklist", True):
                 await _run_stalwart_blocklist_sync()
         except Exception:
@@ -317,11 +322,16 @@ async def on_startup() -> None:
             flush=True,
         )
 
-    # Best-effort sync of role-scoped Stalwart SMTP rules on startup
+    # Best-effort sync of role-scoped Stalwart SMTP rules & local recursive DNS resolver on startup
     try:
         doms = _get_all_domains()
-        if doms and await stalwart.is_bootstrapped():
-            await stalwart.sync_wildcard_rules(doms, _get_all_mailboxes())
+        if await stalwart.is_bootstrapped():
+            try:
+                await stalwart.ensure_local_dns_resolver()
+            except Exception:
+                pass
+            if doms:
+                await stalwart.sync_wildcard_rules(doms, _get_all_mailboxes())
     except Exception:
         pass
 
@@ -1236,9 +1246,20 @@ async def logout(response: Response, wildmail_session: Optional[str] = Cookie(de
 async def health_check(sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
     domains = _get_all_domains()
     hostname = domains[0]["mail_hostname"] if domains else db.get_setting("mail_hostname", "")
-    health = await cfdns.run_server_health_check(hostname)
+    from stalwart import STALWART_DNS_HOST, STALWART_DNS_PORT
+
     bootstrapped = await stalwart.is_bootstrapped()
+    stalwart_dns: dict[str, Any] = {"configured": False}
+    if bootstrapped:
+        try:
+            stalwart_dns = await stalwart.ensure_local_dns_resolver()
+        except Exception as e:
+            stalwart_dns = {"configured": False, "error": str(e)}
+    health = await cfdns.run_server_health_check(
+        hostname, dns_host=STALWART_DNS_HOST, dns_port=STALWART_DNS_PORT
+    )
     health["stalwart_bootstrapped"] = bootstrapped
+    health["stalwart_dns_resolver"] = stalwart_dns
     return health
 
 
@@ -1313,6 +1334,7 @@ class AddDomainReq(BaseModel):
     forward_enabled: bool = False
     forward_to: str = ""
     forward_keep_copy: bool = True
+    forward_skip_spam: bool = True
 
 
 @app.get("/api/domains")
@@ -1373,6 +1395,10 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
                 await stalwart.ensure_internal_smtp_listener()
             except Exception:
                 pass
+            try:
+                await stalwart.ensure_local_dns_resolver()
+            except Exception:
+                pass
 
         # Ensure domain exists & set root catch-all
         dom_obj = await stalwart.ensure_domain(
@@ -1401,9 +1427,9 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
             INSERT INTO domains (
                 domain, stalwart_domain_id, mail_hostname, catchall_enabled,
                 wildcard_subdomain_enabled, wildcard_send_enabled, catchall_target,
-                forward_enabled, forward_to, forward_keep_copy,
+                forward_enabled, forward_to, forward_keep_copy, forward_skip_spam,
                 dkim_selector, dkim_public_key, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 dom,
@@ -1416,6 +1442,7 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
                 1 if req.forward_enabled else 0,
                 req.forward_to.strip(),
                 1 if req.forward_keep_copy else 0,
+                1 if req.forward_skip_spam else 0,
                 dkim.get("selector", ""),
                 dkim.get("txt_value", ""),
                 now,
@@ -1425,8 +1452,8 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
             """
             INSERT INTO mailboxes (
                 email, domain, stalwart_account_id, display_name, password_enc,
-                is_admin, role, forward_enabled, forward_to, forward_keep_copy, created_at
-            ) VALUES (?, ?, ?, ?, ?, 1, 'super_admin', ?, ?, ?, ?)
+                is_admin, role, forward_enabled, forward_to, forward_keep_copy, forward_skip_spam, created_at
+            ) VALUES (?, ?, ?, ?, ?, 1, 'super_admin', ?, ?, ?, ?, ?)
             ON CONFLICT(email) DO UPDATE SET
                 stalwart_account_id = excluded.stalwart_account_id,
                 password_enc = excluded.password_enc,
@@ -1434,7 +1461,8 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
                 role = 'super_admin',
                 forward_enabled = excluded.forward_enabled,
                 forward_to = excluded.forward_to,
-                forward_keep_copy = excluded.forward_keep_copy
+                forward_keep_copy = excluded.forward_keep_copy,
+                forward_skip_spam = excluded.forward_skip_spam
             """,
             (
                 main_email,
@@ -1445,6 +1473,7 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
                 1 if req.forward_enabled else 0,
                 req.forward_to.strip(),
                 1 if req.forward_keep_copy else 0,
+                1 if req.forward_skip_spam else 0,
                 now,
             ),
         )
@@ -1459,7 +1488,7 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
         if req.forward_enabled and req.forward_to.strip():
             try:
                 fwd_res = await stalwart.set_user_forwarding(
-                    main_email, mb_password, True, req.forward_to.strip(), req.forward_keep_copy
+                    main_email, mb_password, True, req.forward_to.strip(), req.forward_keep_copy, req.forward_skip_spam
                 )
             except Exception as fe:
                 fwd_res = {"error": str(fe)}
@@ -1484,6 +1513,7 @@ class UpdateDomainReq(BaseModel):
     forward_enabled: Optional[bool] = None
     forward_to: Optional[str] = None
     forward_keep_copy: Optional[bool] = None
+    forward_skip_spam: Optional[bool] = None
 
 
 @app.patch("/api/domains/{domain}")
@@ -1500,6 +1530,7 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
     new_fwd_en = (1 if req.forward_enabled else 0) if req.forward_enabled is not None else row["forward_enabled"]
     new_fwd_to = req.forward_to.strip() if req.forward_to is not None else row["forward_to"]
     new_fwd_keep = (1 if req.forward_keep_copy else 0) if req.forward_keep_copy is not None else row["forward_keep_copy"]
+    new_fwd_skip = (1 if req.forward_skip_spam else 0) if req.forward_skip_spam is not None else row.get("forward_skip_spam", 1)
 
     try:
         ca_changed = (new_ca != row["catchall_enabled"]) or (new_target != row["catchall_target"])
@@ -1512,10 +1543,10 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
             UPDATE domains SET
                 mail_hostname = ?, catchall_enabled = ?, wildcard_subdomain_enabled = ?,
                 wildcard_send_enabled = ?, catchall_target = ?,
-                forward_enabled = ?, forward_to = ?, forward_keep_copy = ?
+                forward_enabled = ?, forward_to = ?, forward_keep_copy = ?, forward_skip_spam = ?
             WHERE domain = ?
             """,
-            (new_host, new_ca, new_wsub, new_wsend, new_target, new_fwd_en, new_fwd_to, new_fwd_keep, row["domain"]),
+            (new_host, new_ca, new_wsub, new_wsend, new_target, new_fwd_en, new_fwd_to, new_fwd_keep, new_fwd_skip, row["domain"]),
         )
         conn.commit()
         conn.close()
@@ -1528,18 +1559,18 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
 
         # Only sync forwarding on catch-all target mailbox when forwarding fields were explicitly updated
         fwd_res = None
-        if req.forward_enabled is not None or req.forward_to is not None or req.forward_keep_copy is not None:
+        if req.forward_enabled is not None or req.forward_to is not None or req.forward_keep_copy is not None or req.forward_skip_spam is not None:
             mb = _get_mailbox(new_target)
             if mb:
                 try:
                     mb_pass = db.decrypt_str(mb["password_enc"])
                     fwd_res = await stalwart.set_user_forwarding(
-                        mb["email"], mb_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep)
+                        mb["email"], mb_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep), bool(new_fwd_skip)
                     )
                     conn = db.get_conn()
                     conn.execute(
-                        "UPDATE mailboxes SET forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
-                        (new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
+                        "UPDATE mailboxes SET forward_enabled = ?, forward_to = ?, forward_keep_copy = ?, forward_skip_spam = ? WHERE email = ?",
+                        (new_fwd_en, new_fwd_to, new_fwd_keep, new_fwd_skip, mb["email"]),
                     )
                     conn.commit()
                     conn.close()
@@ -1720,7 +1751,7 @@ def _serialize_mailbox_row(r: dict[str, Any]) -> dict[str, Any]:
 async def api_list_mailboxes(sess: dict = Depends(_require_admin)) -> dict[str, Any]:
     conn = db.get_conn()
     rows = conn.execute(
-        "SELECT email, domain, display_name, is_admin, role, forward_enabled, forward_to, forward_keep_copy, created_at FROM mailboxes ORDER BY created_at ASC"
+        "SELECT email, domain, display_name, is_admin, role, forward_enabled, forward_to, forward_keep_copy, forward_skip_spam, created_at FROM mailboxes ORDER BY created_at ASC"
     ).fetchall()
     conn.close()
     return {"mailboxes": [_serialize_mailbox_row(dict(r)) for r in rows]}
@@ -1737,6 +1768,7 @@ class CreateMailboxReq(BaseModel):
     forward_enabled: bool = False
     forward_to: str = ""
     forward_keep_copy: bool = True
+    forward_skip_spam: bool = True
 
 
 @app.post("/api/mailboxes")
@@ -1791,8 +1823,8 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
         conn = db.get_conn()
         conn.execute(
             """
-            INSERT INTO mailboxes (email, domain, stalwart_account_id, display_name, password_enc, is_admin, role, forward_enabled, forward_to, forward_keep_copy, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO mailboxes (email, domain, stalwart_account_id, display_name, password_enc, is_admin, role, forward_enabled, forward_to, forward_keep_copy, forward_skip_spam, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 email_addr,
@@ -1805,13 +1837,16 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
                 1 if req.forward_enabled else 0,
                 req.forward_to.strip(),
                 1 if req.forward_keep_copy else 0,
+                1 if req.forward_skip_spam else 0,
                 int(time.time()),
             ),
         )
         conn.commit()
         conn.close()
         if req.forward_enabled and req.forward_to.strip():
-            await stalwart.set_user_forwarding(email_addr, req.password, True, req.forward_to.strip(), req.forward_keep_copy)
+            await stalwart.set_user_forwarding(
+                email_addr, req.password, True, req.forward_to.strip(), req.forward_keep_copy, req.forward_skip_spam
+            )
         try:
             await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
         except Exception:
@@ -1829,6 +1864,7 @@ class UpdateMailboxReq(BaseModel):
     forward_enabled: Optional[bool] = None
     forward_to: Optional[str] = None
     forward_keep_copy: Optional[bool] = None
+    forward_skip_spam: Optional[bool] = None
 
 
 @app.patch("/api/mailboxes/{email_addr}")
@@ -1865,6 +1901,7 @@ async def api_update_mailbox(email_addr: str, req: UpdateMailboxReq, sess: dict 
     new_fwd_en = (1 if req.forward_enabled else 0) if req.forward_enabled is not None else mb["forward_enabled"]
     new_fwd_to = req.forward_to.strip() if req.forward_to is not None else mb["forward_to"]
     new_fwd_keep = (1 if req.forward_keep_copy else 0) if req.forward_keep_copy is not None else mb["forward_keep_copy"]
+    new_fwd_skip = (1 if req.forward_skip_spam else 0) if req.forward_skip_spam is not None else mb.get("forward_skip_spam", 1)
 
     try:
         if pass_changed or req.display_name is not None or old_role != new_role:
@@ -1875,12 +1912,12 @@ async def api_update_mailbox(email_addr: str, req: UpdateMailboxReq, sess: dict 
                 display_name=new_name,
                 is_admin=(new_role == "super_admin"),
             )
-        if req.forward_enabled is not None or req.forward_to is not None or req.forward_keep_copy is not None:
-            await stalwart.set_user_forwarding(mb["email"], new_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep))
+        if req.forward_enabled is not None or req.forward_to is not None or req.forward_keep_copy is not None or req.forward_skip_spam is not None:
+            await stalwart.set_user_forwarding(mb["email"], new_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep), bool(new_fwd_skip))
         conn = db.get_conn()
         conn.execute(
-            "UPDATE mailboxes SET display_name = ?, password_enc = ?, is_admin = ?, role = ?, forward_enabled = ?, forward_to = ?, forward_keep_copy = ? WHERE email = ?",
-            (new_name, db.encrypt_str(new_pass), new_is_admin, new_role, new_fwd_en, new_fwd_to, new_fwd_keep, mb["email"]),
+            "UPDATE mailboxes SET display_name = ?, password_enc = ?, is_admin = ?, role = ?, forward_enabled = ?, forward_to = ?, forward_keep_copy = ?, forward_skip_spam = ? WHERE email = ?",
+            (new_name, db.encrypt_str(new_pass), new_is_admin, new_role, new_fwd_en, new_fwd_to, new_fwd_keep, new_fwd_skip, mb["email"]),
         )
         conn.commit()
         conn.close()

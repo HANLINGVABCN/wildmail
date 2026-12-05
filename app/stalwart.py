@@ -4,6 +4,7 @@ import email.utils
 import mimetypes
 import os
 import re
+import socket
 import ssl
 import uuid
 from email.message import EmailMessage
@@ -16,6 +17,8 @@ import httpx
 
 STALWART_URL = os.environ.get("STALWART_URL", "http://stalwart:8080").rstrip("/")
 STALWART_SMTP_HOST = os.environ.get("STALWART_SMTP_HOST", "stalwart")
+STALWART_DNS_HOST = os.environ.get("STALWART_DNS_HOST", "unbound").strip()
+STALWART_DNS_PORT = int(os.environ.get("STALWART_DNS_PORT", "53") or 53)
 STALWART_ADMIN_USER = os.environ.get("STALWART_ADMIN_USER", "admin")
 STALWART_ADMIN_PASS = os.environ.get("STALWART_ADMIN_PASS", "wildmail-internal-admin-change-me")
 
@@ -121,6 +124,82 @@ class StalwartClient:
     async def reload_tls_certificates(self) -> dict[str, Any]:
         """Hot-reload Stalwart TLS certificates."""
         return await self.run_action("ReloadTlsCertificates")
+
+    async def ensure_local_dns_resolver(
+        self,
+        dns_host: str = STALWART_DNS_HOST,
+        dns_port: int = STALWART_DNS_PORT,
+    ) -> dict[str, Any]:
+        """Auto-detect internal Unbound container and point Stalwart x:DnsResolver to it so Spamhaus/DBL/URIBL work."""
+        host = (dns_host or "").strip()
+        if not host:
+            return {"ok": False, "configured": False, "reason": "disabled"}
+        try:
+            infos = await asyncio.to_thread(socket.getaddrinfo, host, dns_port, socket.AF_INET, socket.SOCK_DGRAM)
+            target_ip = infos[0][4][0] if infos else ""
+        except Exception:
+            return {"ok": False, "configured": False, "reason": "unbound_not_found", "host": host}
+        if not target_ip:
+            return {"ok": False, "configured": False, "reason": "unbound_not_found", "host": host}
+
+        acct = await self.get_mgmt_account_id()
+        try:
+            cur_res = await self.jmap_call([["x:DnsResolver/get", {"accountId": acct}, "dr0"]])
+            cur_list = cur_res["methodResponses"][0][1].get("list", [])
+        except Exception as e:
+            return {"ok": False, "configured": False, "reason": f"get_failed: {e}", "ip": target_ip}
+
+        cur = cur_list[0] if cur_list else None
+        if cur and cur.get("@type") == "Custom":
+            srvs = cur.get("servers") or {}
+            first_srv = srvs.get("0") if isinstance(srvs, dict) else (srvs[0] if isinstance(srvs, list) and srvs else None)
+            if (
+                isinstance(first_srv, dict)
+                and first_srv.get("address") == target_ip
+                and int(first_srv.get("port") or 53) == int(dns_port)
+            ):
+                return {"ok": True, "configured": True, "changed": False, "ip": target_ip, "port": dns_port}
+
+        payload = {
+            "@type": "Custom",
+            "servers": {
+                "0": {
+                    "address": target_ip,
+                    "port": int(dns_port),
+                    "protocol": "udp",
+                }
+            },
+            "tcpOnError": True,
+            "enableEdns": True,
+            "preserveIntermediates": True,
+            "timeout": 5000,
+            "attempts": 2,
+            "maxConcurrentRequests": 2,
+        }
+        res = await self.jmap_call(
+            [["x:DnsResolver/set", {"accountId": acct, "update": {"singleton": payload}}, "dr1"]]
+        )
+        body = res["methodResponses"][0][1]
+        if body.get("notUpdated"):
+            # Fallback if singleton needs explicit create on fresh store
+            res2 = await self.jmap_call(
+                [["x:DnsResolver/set", {"accountId": acct, "create": {"singleton": payload}}, "dr2"]]
+            )
+            body2 = res2["methodResponses"][0][1]
+            if body2.get("notCreated"):
+                return {
+                    "ok": False,
+                    "configured": False,
+                    "reason": f"set_failed: {body.get('notUpdated')} / {body2.get('notCreated')}",
+                    "ip": target_ip,
+                }
+        reloaded = False
+        try:
+            await self.reload_settings()
+            reloaded = True
+        except Exception:
+            pass
+        return {"ok": True, "configured": True, "changed": True, "reloaded": reloaded, "ip": target_ip, "port": dns_port}
 
     async def is_bootstrapped(self) -> bool:
         """Return True if Stalwart has completed bootstrap and is serving normal config."""
@@ -801,8 +880,9 @@ class StalwartClient:
         enabled: bool,
         forward_to: str,
         keep_copy: bool = True,
+        skip_spam: bool = True,
     ) -> dict[str, Any]:
-        """Configure per-account forwarding using Stalwart's native JMAP SieveScript."""
+        """Configure per-account forwarding using Stalwart's native JMAP SieveScript (skips spam by default)."""
         sess = await self.get_session(email_addr, password)
         user_acct = sess.get("primaryAccounts", {}).get("urn:ietf:params:jmap:sieve") or next(
             iter(sess.get("accounts", {}).keys())
@@ -837,10 +917,22 @@ class StalwartClient:
                     username=email_addr,
                     password=password,
                 )
-            return {"enabled": False, "targets": []}
+            return {"enabled": False, "targets": [], "skip_spam": bool(skip_spam)}
 
-        # Build clean Sieve forwarding script
-        lines = ['require ["copy"];']
+        # Build clean Sieve forwarding script (optionally keep spam in local Junk without forwarding out)
+        if skip_spam:
+            lines = [
+                'require ["copy", "fileinto"];',
+                'if anyof (',
+                '  header :contains "X-Spam-Score" "spam",',
+                '  header :contains "X-Spam-Status" "Yes"',
+                ') {',
+                '  fileinto "Junk";',
+                '  stop;',
+                '}',
+            ]
+        else:
+            lines = ['require ["copy"];']
         for idx, t in enumerate(targets):
             safe_t = t.replace('"', "")
             if keep_copy or idx < len(targets) - 1:
@@ -855,11 +947,10 @@ class StalwartClient:
         upload_url = self._to_internal_url(sess["uploadUrl"].replace("{accountId}", user_acct))
         headers = _basic_header(email_addr, password)
         headers["Content-Type"] = "application/sieve"
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            ur = await client.post(upload_url, headers=headers, content=script_text.encode("utf-8"))
-            if ur.status_code >= 400:
-                raise StalwartError(f"Sieve upload failed ({ur.status_code}): {ur.text[:300]}")
-            blob_id = ur.json()["blobId"]
+        ur = await self._get_http().post(upload_url, headers=headers, content=script_text.encode("utf-8"))
+        if ur.status_code >= 400:
+            raise StalwartError(f"Sieve upload failed ({ur.status_code}): {ur.text[:300]}")
+        blob_id = ur.json()["blobId"]
 
         if existing:
             call = [

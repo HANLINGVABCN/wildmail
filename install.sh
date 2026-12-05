@@ -422,10 +422,19 @@ if [ "$NEED_WRITE_COMPOSE" = "1" ]; then
 
   cat > "$INSTALL_DIR/docker-compose.yml" <<EOF
 services:
+  unbound:
+    image: klutchell/unbound:latest
+    container_name: wildmail-unbound
+    restart: unless-stopped
+    networks:
+      - wildmail-net
+
   stalwart:
     image: stalwartlabs/stalwart:latest
     container_name: wildmail-stalwart
     restart: unless-stopped
+    depends_on:
+      - unbound
     environment:
 ${ENV_RECOVERY}
     ports:
@@ -447,6 +456,7 @@ ${IMAGE_BLOCK}
     restart: unless-stopped
     depends_on:
       - stalwart
+      - unbound
     environment:
 ${ENV_ADMIN_USER}
 ${ENV_ADMIN_PASS}

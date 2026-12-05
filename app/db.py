@@ -123,6 +123,7 @@ def init_db() -> None:
             forward_enabled INTEGER NOT NULL DEFAULT 0,
             forward_to TEXT DEFAULT '',
             forward_keep_copy INTEGER NOT NULL DEFAULT 1,
+            forward_skip_spam INTEGER NOT NULL DEFAULT 1,
             dkim_selector TEXT DEFAULT '',
             dkim_public_key TEXT DEFAULT '',
             cf_zone_id TEXT DEFAULT '',
@@ -141,6 +142,7 @@ def init_db() -> None:
             forward_enabled INTEGER NOT NULL DEFAULT 0,
             forward_to TEXT DEFAULT '',
             forward_keep_copy INTEGER NOT NULL DEFAULT 1,
+            forward_skip_spam INTEGER NOT NULL DEFAULT 1,
             signature TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL
         );
@@ -254,6 +256,12 @@ def init_db() -> None:
         cur.execute("UPDATE mailboxes SET role = 'user' WHERE is_admin = 0 OR is_admin IS NULL")
     if "signature" not in mb_cols:
         cur.execute("ALTER TABLE mailboxes ADD COLUMN signature TEXT NOT NULL DEFAULT ''")
+    if "forward_skip_spam" not in mb_cols:
+        cur.execute("ALTER TABLE mailboxes ADD COLUMN forward_skip_spam INTEGER NOT NULL DEFAULT 1")
+
+    dom_cols = {r["name"] for r in cur.execute("PRAGMA table_info(domains)").fetchall()}
+    if "forward_skip_spam" not in dom_cols:
+        cur.execute("ALTER TABLE domains ADD COLUMN forward_skip_spam INTEGER NOT NULL DEFAULT 1")
 
     inv_cols = {r["name"] for r in cur.execute("PRAGMA table_info(invite_codes)").fetchall()}
     if "allow_subdomain" not in inv_cols:

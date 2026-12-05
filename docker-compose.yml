@@ -1,8 +1,19 @@
 services:
+  unbound:
+    image: klutchell/unbound:latest
+    container_name: wildmail-unbound
+    restart: unless-stopped
+    # 纯内网本地递归 DNS（不映射宿主机 53 端口，无公网开放递归风险），
+    # 让 Stalwart 反垃圾模块直接查询 Spamhaus / DBL / URIBL，避免公共 DNS 限流失明
+    networks:
+      - wildmail-net
+
   stalwart:
     image: stalwartlabs/stalwart:latest
     container_name: wildmail-stalwart
     restart: unless-stopped
+    depends_on:
+      - unbound
     environment:
       - STALWART_RECOVERY_ADMIN=admin:wildmail-internal-admin-change-me
     ports:
@@ -26,6 +37,7 @@ services:
     restart: unless-stopped
     depends_on:
       - stalwart
+      - unbound
     environment:
       # 首次部署必填（网页端初始化已关闭）：
       - WILDMAIL_ADMIN_USER=admin

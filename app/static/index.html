@@ -1301,7 +1301,7 @@
       </div>
       <div class="card">
         <h3>🩺 服务器发信环境自动体检</h3>
-        <div id="health-box" class="grid-3"><div class="muted">正在检测出站 25 端口、PTR 与黑名单...</div></div>
+        <div id="health-box" class="grid-2"><div class="muted">正在检测出站 25 端口、PTR、IP 黑名单与反垃圾递归 DNS...</div></div>
       </div>
       <div class="card">
         <h3>☁️ 绑定 Cloudflare（一键同步与更新全部 DNS 记录）</h3>
@@ -1756,6 +1756,7 @@
       <div class="toggle-row"><span>任意多级子域收信（*@*.域名）</span><label class="switch"><input type="checkbox" id="ad-wsub" checked /><span class="slider"></span></label></div>
       <div class="toggle-row"><span>任意前缀与子域发信 + 自动主域 DKIM</span><label class="switch"><input type="checkbox" id="ad-wsend" checked /><span class="slider"></span></label></div>
       <div class="toggle-row"><span>转发至外部邮箱时保留本地副本</span><label class="switch"><input type="checkbox" id="ad-fwd-keep" checked /><span class="slider"></span></label></div>
+      <div class="toggle-row"><span>转发时跳过垃圾邮件（防连坐封 IP）</span><label class="switch"><input type="checkbox" id="ad-fwd-skip-spam" checked /><span class="slider"></span></label></div>
     </div>
     <div class="row-inline" style="justify-content:flex-end;">
       <button onclick="closeModal('add-domain-modal')">取消</button>
@@ -1820,6 +1821,7 @@
     <label class="field"><span>重置密码（至少 6 位，留空表示不修改）</span><input id="emb-pass" type="password" placeholder="留空不修改密码" /></label>
     <label class="field"><span>自动转发目标邮箱（留空则关闭转发）</span><input id="emb-fwd" placeholder="例如 your@qq.com" /></label>
     <div class="toggle-row"><span>转发时保留本地副本</span><label class="switch"><input type="checkbox" id="emb-keep" checked /><span class="slider"></span></label></div>
+    <div class="toggle-row" style="margin-top:6px;"><span>转发时自动跳过垃圾邮件（防连坐封禁发信 IP）</span><label class="switch"><input type="checkbox" id="emb-skip-spam" checked /><span class="slider"></span></label></div>
     <label class="field" style="margin-top:10px;">
       <span>角色权限（变更后该邮箱活跃会话将自动下线重登）</span>
       <select id="emb-role"></select>
@@ -3889,6 +3891,7 @@ async function doAddDomain() {
         wildcard_send_enabled: document.getElementById('ad-wsend').checked,
         forward_enabled: Boolean(fwd), forward_to: fwd,
         forward_keep_copy: document.getElementById('ad-fwd-keep').checked,
+        forward_skip_spam: document.getElementById('ad-fwd-skip-spam').checked,
       }),
     });
     toast(`域名 ${dom} 创建成功`);
@@ -4248,7 +4251,7 @@ function renderDomainAccounts() {
       </td>
       <td>${roleBadgeHtml(mRole)}</td>
       <td>${esc(m.display_name || '-')}</td>
-      <td>${m.forward_enabled && m.forward_to ? `<span class="badge badge-ok">→ ${esc(m.forward_to)}</span>${m.forward_keep_copy ? ' <span class="muted">(留副本)</span>' : ''}` : '<span class="muted">未开启</span>'}</td>
+      <td>${m.forward_enabled && m.forward_to ? `<span class="badge badge-ok">→ ${esc(m.forward_to)}</span>${m.forward_keep_copy ? ' <span class="muted">(留副本)</span>' : ''}${m.forward_skip_spam !== 0 ? ' <span class="badge badge-blue" style="font-size:10.5px;padding:1px 6px;" title="被反垃圾引擎标记为垃圾的邮件仅留在本地垃圾箱，绝不转发到外部邮箱">🛡️ 跳垃圾</span>' : ''}` : '<span class="muted">未开启</span>'}</td>
       <td class="actions-cell">${actionsHtml}</td>
     </tr>`;
   }).join('');
@@ -4338,6 +4341,7 @@ function openEditMailboxModal(emailAddr) {
   document.getElementById('emb-pass').value = '';
   document.getElementById('emb-fwd').value = m.forward_to || '';
   document.getElementById('emb-keep').checked = Boolean(m.forward_keep_copy);
+  document.getElementById('emb-skip-spam').checked = (m.forward_skip_spam === undefined || m.forward_skip_spam === null) ? true : Boolean(m.forward_skip_spam);
   populateRoleSelect('emb-role', mRole);
   document.getElementById('edit-mb-modal').classList.remove('hidden');
 }
@@ -4356,6 +4360,7 @@ async function doSaveEditMailbox() {
         forward_enabled: Boolean(newFwd),
         forward_to: newFwd,
         forward_keep_copy: document.getElementById('emb-keep').checked,
+        forward_skip_spam: document.getElementById('emb-skip-spam').checked,
       }),
     });
     toast('邮箱设置已保存');
@@ -4439,10 +4444,19 @@ async function loadHealth() {
   const box = document.getElementById('health-box'); box.innerHTML = '<div class="muted">正在检测服务器环境...</div>';
   try {
     const h = await api('/api/health-check');
+    const dnsbl = h.dnsbl_resolver || { ok: false, mode: 'system', detail: '未检测', checks: [] };
+    const stDns = h.stalwart_dns_resolver || {};
+    const dnsblBadge = dnsbl.ok
+      ? `<span class="badge badge-ok">✅ 本地递归畅通</span>`
+      : `<span class="badge badge-warn">⚠️ 公共 DNS 受限</span>`;
+    const stDnsBadge = stDns.configured
+      ? `<span class="badge badge-blue">引擎已绑定 ${esc(stDns.ip || 'unbound')}</span>`
+      : '';
     box.innerHTML = `
       <div style="padding:12px;border:1px solid var(--border);border-radius:10px;"><div style="font-weight:600;margin-bottom:6px;">🌐 公网 IP 与出站 25 端口</div><div>IPv4：<code>${esc(h.public_ip||'未知')}</code></div><div style="margin-top:6px;">${h.port25.ok?'<span class="badge badge-ok">✅ 25 端口畅通</span>':'<span class="badge badge-err">❌ 25 端口受阻</span>'}</div><div class="muted" style="margin-top:4px;">${esc(h.port25.detail)}</div></div>
       <div style="padding:12px;border:1px solid var(--border);border-radius:10px;"><div style="font-weight:600;margin-bottom:6px;">🔁 PTR 反向解析 (rDNS)</div><div>${h.ptr.ok?'<span class="badge badge-ok">✅ 正常</span>':'<span class="badge badge-warn">⚠️ 建议核对</span>'}</div><div class="muted" style="margin-top:6px;">${esc(h.ptr.detail)}</div></div>
-      <div style="padding:12px;border:1px solid var(--border);border-radius:10px;"><div style="font-weight:600;margin-bottom:6px;">🛡️ IP 黑名单与引擎</div><div>${h.rbl.ok?'<span class="badge badge-ok">✅ IP 干净</span>':'<span class="badge badge-err">❌ 命中黑名单</span>'} ${h.stalwart_bootstrapped?'<span class="badge badge-ok">✅ 引擎已就绪</span>':'<span class="badge badge-blue">⏳ 待添加首个域名</span>'}</div><div class="muted" style="margin-top:6px;">${(h.rbl.details||[]).map(x=>`${x.name}: ${x.clean?'干净':'命中'}`).join(' · ')}</div></div>`;
+      <div style="padding:12px;border:1px solid var(--border);border-radius:10px;"><div style="font-weight:600;margin-bottom:6px;">🛡️ IP 黑名单与引擎</div><div>${h.rbl.ok?'<span class="badge badge-ok">✅ IP 干净</span>':'<span class="badge badge-err">❌ 命中黑名单</span>'} ${h.stalwart_bootstrapped?'<span class="badge badge-ok">✅ 引擎已就绪</span>':'<span class="badge badge-blue">⏳ 待添加首个域名</span>'}</div><div class="muted" style="margin-top:6px;">${(h.rbl.details||[]).map(x=>`${x.name}: ${x.clean?'干净':'命中'}`).join(' · ')}</div></div>
+      <div style="padding:12px;border:1px solid var(--border);border-radius:10px;"><div style="font-weight:600;margin-bottom:6px;">🔍 反垃圾黑名单递归 DNS</div><div class="row-inline" style="gap:5px;">${dnsblBadge} ${stDnsBadge}</div><div class="muted" style="margin-top:6px;">${esc(dnsbl.detail)}</div><div class="muted" style="margin-top:4px;font-size:11.5px;">${(dnsbl.checks||[]).map(x=>`${x.name}: ${x.ok?'✅':(x.blocked?'🚫被限流':'⚠️异常')}`).join(' · ')}</div></div>`;
   } catch (e) { box.innerHTML = `<div style="color:var(--danger);">${esc(e.message)}</div>`; }
 }
 async function loadCFConfig() {
