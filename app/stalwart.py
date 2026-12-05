@@ -144,7 +144,7 @@ class StalwartClient:
 
         acct = await self.get_mgmt_account_id()
         try:
-            cur_res = await self.jmap_call([["x:DnsResolver/get", {"accountId": acct}, "dr0"]])
+            cur_res = await self.jmap_call([["x:DnsResolver/get", {"accountId": acct, "ids": ["singleton"]}, "dr0"]])
             cur_list = cur_res["methodResponses"][0][1].get("list", [])
         except Exception as e:
             return {"ok": False, "configured": False, "reason": f"get_failed: {e}", "ip": target_ip}
@@ -920,14 +920,31 @@ class StalwartClient:
             return {"enabled": False, "targets": [], "skip_spam": bool(skip_spam)}
 
         # Build clean Sieve forwarding script (optionally keep spam in local Junk without forwarding out)
+        junk_folder = "Junk Mail"
         if skip_spam:
+            try:
+                mail_acct = sess.get("primaryAccounts", {}).get("urn:ietf:params:jmap:mail") or user_acct
+                mb_res = await self.jmap_call(
+                    [["Mailbox/get", {"accountId": mail_acct, "ids": None}, "mbj0"]],
+                    using=USING_MAIL,
+                    username=email_addr,
+                    password=password,
+                )
+                for mb in mb_res["methodResponses"][0][1].get("list", []):
+                    if (mb.get("role") or "").lower() == "junk" and mb.get("name"):
+                        junk_folder = str(mb["name"])
+                        break
+            except Exception:
+                pass
+            safe_junk = junk_folder.replace("\\", "\\\\").replace('"', '\\"')
             lines = [
                 'require ["copy", "fileinto"];',
                 'if anyof (',
-                '  header :contains "X-Spam-Score" "spam",',
-                '  header :contains "X-Spam-Status" "Yes"',
+                '  header :matches "X-Spam-Score" "spam*",',
+                '  header :contains "X-Spam-Status" "Yes",',
+                '  header :is "X-Spam" "yes"',
                 ') {',
-                '  fileinto "Junk";',
+                f'  fileinto "{safe_junk}";',
                 '  stop;',
                 '}',
             ]
@@ -976,7 +993,7 @@ class StalwartClient:
         body = sres["methodResponses"][0][1]
         if body.get("notCreated") or body.get("notUpdated"):
             raise StalwartError(f"Sieve forward error: {body}")
-        return {"enabled": True, "targets": targets, "keep_copy": keep_copy}
+        return {"enabled": True, "targets": targets, "keep_copy": keep_copy, "skip_spam": bool(skip_spam), "junk_folder": junk_folder if skip_spam else ""}
 
     # ---------------- Webmail JMAP operations ----------------
 

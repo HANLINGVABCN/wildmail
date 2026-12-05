@@ -585,13 +585,17 @@ def _check_dnsbl_resolver_sync(dns_host: str = "unbound", dns_port: int = 53) ->
         except Exception:
             pass
     resolver.timeout = 4.0
-    resolver.lifetime = 5.0
+    resolver.lifetime = 8.0
 
     def _probe(qname: str) -> list[str]:
-        try:
-            return [str(x).rstrip(".") for x in resolver.resolve(qname, "A")]
-        except Exception:
-            return []
+        for _ in range(2):
+            try:
+                ans = [str(x).rstrip(".") for x in resolver.resolve(qname, "A")]
+                if ans:
+                    return ans
+            except Exception:
+                pass
+        return []
 
     zen = _probe("2.0.0.127.zen.spamhaus.org")
     dbl = _probe("dbltest.com.dbl.spamhaus.org")
