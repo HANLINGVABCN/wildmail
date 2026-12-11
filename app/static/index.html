@@ -481,11 +481,23 @@
   .wm-reader-toolbar {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
     padding: 6px 12px; border-bottom: 1px solid var(--border); background: #fff; flex-shrink: 0;
+    position: relative; z-index: 20;
   }
-  .wm-reader-toolbar-left, .wm-reader-toolbar-right { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
-  .wm-more-wrap { position: relative; }
+  .wm-reader-toolbar-scroll {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden;
+    -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; scrollbar-width: none;
+  }
+  .wm-reader-toolbar-scroll::-webkit-scrollbar { display: none; }
+  .wm-reader-toolbar-left, .wm-reader-toolbar-right {
+    display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; flex-shrink: 0;
+  }
+  .wm-reader-toolbar-scroll button, .wm-more-wrap > button {
+    flex-shrink: 0; white-space: nowrap;
+  }
+  .wm-more-wrap { position: relative; flex-shrink: 0; }
   .wm-more-menu {
-    position: absolute; right: 0; top: calc(100% + 6px); min-width: 210px; z-index: 60;
+    position: absolute; right: 0; top: calc(100% + 6px); min-width: 210px; max-width: calc(100vw - 24px); z-index: 60;
     background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 6px;
     box-shadow: 0 16px 38px rgba(15, 23, 42, 0.16); animation: fadeSlideIn .14s ease-out;
   }
@@ -625,6 +637,12 @@
     #tab-webmail.mobile-reading .wm-list-pane { display: none !important; }
     #tab-webmail.mobile-reading .wm-detail-pane { display: flex !important; }
     #tab-webmail.mobile-reading .wm-mobile-back { display: flex !important; }
+    .wm-reader-toolbar { padding: 6px 10px; gap: 6px; }
+    .wm-reader-toolbar-scroll { justify-content: flex-start; gap: 5px; padding-right: 4px; }
+    .wm-reader-toolbar-left, .wm-reader-toolbar-right { display: contents; }
+    .wm-reader-toolbar .btn-sm { padding: 5px 9px; font-size: 12px; min-height: 30px; }
+    .wm-reader-toolbar .wm-mobile-dup-btn { display: none !important; }
+    .wm-more-wrap { padding-left: 6px; border-left: 1px solid #eef2f7; }
     .wm-detail-head { padding: 12px 14px; }
     .wm-detail-body { padding: 12px 14px; }
 
@@ -3272,34 +3290,36 @@ function renderMessageDetail(m) {
       </div>
     </div>
 
-    <!-- Clean Single-Row Reader Toolbar -->
+    <!-- Clean Single-Row Reader Toolbar (Horizontally Scrollable + Pinned More Menu) -->
     <div class="wm-reader-toolbar">
-      <div class="wm-reader-toolbar-left">
-        ${isDraft
-          ? '<button class="btn-primary btn-sm" onclick="editCurrentDraft()">✏️ 继续编辑草稿</button>'
-          : `<button class="btn-primary btn-sm" onclick="replyCurrentMsg()" title="${canWildcardSend()?'使用原收件地址回复':'回复发件人'}">↩️ 回复</button>
-             <button class="btn-sm" onclick="replyAllCurrentMsg()">↩️ 回复全部</button>
-             <button class="btn-sm" onclick="forwardCurrentMsg()">↪️ 转发</button>`}
-        ${showRestore ? `<button class="btn-success btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'inbox'})">${restoreLabel}</button>` : ''}
+      <div class="wm-reader-toolbar-scroll" onwheel="if(this.scrollWidth>this.clientWidth&&Math.abs(event.deltaY)>Math.abs(event.deltaX)){event.preventDefault();this.scrollLeft+=event.deltaY;}">
+        <div class="wm-reader-toolbar-left">
+          ${isDraft
+            ? '<button class="btn-primary btn-sm wm-mobile-dup-btn" onclick="editCurrentDraft()">✏️ 继续编辑草稿</button>'
+            : `<button class="btn-primary btn-sm wm-mobile-dup-btn" onclick="replyCurrentMsg()" title="${canWildcardSend()?'使用原收件地址回复':'回复发件人'}">↩️ 回复</button>
+               <button class="btn-sm" onclick="replyAllCurrentMsg()">↩️ 回复全部</button>
+               <button class="btn-sm" onclick="forwardCurrentMsg()">↪️ 转发</button>`}
+          ${showRestore ? `<button class="btn-success btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'inbox'})">${restoreLabel}</button>` : ''}
+        </div>
+        <div class="wm-reader-toolbar-right">
+          <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{flagged:${!starred}})" title="${starred?'取消星标':'加星标'}">${starred?'⭐':'☆'}</button>
+          ${S.activeFolderRole!=='trash' ? `<button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'trash'})" title="移至回收站">🗑️</button>` : ''}
+          <button id="btn-wide-read" class="btn-sm desktop-only" onclick="toggleWideReading()" title="切换全宽专注阅读">${S.wideReading ? '⇤ 还原分栏' : '⤢ 宽屏阅读'}</button>
+        </div>
       </div>
-      <div class="wm-reader-toolbar-right">
-        <button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{flagged:${!starred}})" title="${starred?'取消星标':'加星标'}">${starred?'⭐':'☆'}</button>
-        ${S.activeFolderRole!=='trash' ? `<button class="btn-sm" onclick="msgAction('${midJs}','${mbJs}',{move_to_role:'trash'})" title="移至回收站">🗑️</button>` : ''}
-        <button id="btn-wide-read" class="btn-sm desktop-only" onclick="toggleWideReading()" title="切换全宽专注阅读">${S.wideReading ? '⇤ 还原分栏' : '⤢ 宽屏阅读'}</button>
-        <div class="wm-more-wrap" id="wm-more-wrap">
-          <button class="btn-sm" onclick="toggleReaderMoreMenu(event)">⋯ 更多</button>
-          <div class="wm-more-menu hidden" id="wm-more-menu">
-            <button class="wm-more-item" onclick="closeReaderMoreMenu();msgAction('${midJs}','${mbJs}',{seen:false})">✉️ 标记为未读</button>
-            ${htmlBody && textBody ? `<button class="wm-more-item" onclick="closeReaderMoreMenu();S.showRawText=!S.showRawText;renderMessageDetail(S.activeMsg)">📄 ${S.showRawText?'切回 HTML 视图':'切换为纯文本'}</button>` : ''}
-            <button class="wm-more-item" onclick="closeReaderMoreMenu();openRawEmlModal()">🧾 查看原文 / 下载 .eml</button>
-            <div class="wm-more-sep"></div>
-            <div style="padding:4px 8px;">
-              <div class="muted" style="font-size:11px;margin-bottom:4px;">📁 移动到文件夹</div>
-              <select class="wm-move-sel" style="width:100% !important;" onchange="if(this.value){closeReaderMoreMenu();moveCurrentMsg(this.value);this.value='';}">${buildMoveOptionsHtml()}</select>
-            </div>
-            <div class="wm-more-sep"></div>
-            <button class="wm-more-item danger" onclick="closeReaderMoreMenu();msgAction('${midJs}','${mbJs}',{destroy:true})">💥 彻底删除邮件</button>
+      <div class="wm-more-wrap" id="wm-more-wrap">
+        <button class="btn-sm" onclick="toggleReaderMoreMenu(event)">⋯ 更多</button>
+        <div class="wm-more-menu hidden" id="wm-more-menu">
+          <button class="wm-more-item" onclick="closeReaderMoreMenu();msgAction('${midJs}','${mbJs}',{seen:false})">✉️ 标记为未读</button>
+          ${htmlBody && textBody ? `<button class="wm-more-item" onclick="closeReaderMoreMenu();S.showRawText=!S.showRawText;renderMessageDetail(S.activeMsg)">📄 ${S.showRawText?'切回 HTML 视图':'切换为纯文本'}</button>` : ''}
+          <button class="wm-more-item" onclick="closeReaderMoreMenu();openRawEmlModal()">🧾 查看原文 / 下载 .eml</button>
+          <div class="wm-more-sep"></div>
+          <div style="padding:4px 8px;">
+            <div class="muted" style="font-size:11px;margin-bottom:4px;">📁 移动到文件夹</div>
+            <select class="wm-move-sel" style="width:100% !important;" onchange="if(this.value){closeReaderMoreMenu();moveCurrentMsg(this.value);this.value='';}">${buildMoveOptionsHtml()}</select>
           </div>
+          <div class="wm-more-sep"></div>
+          <button class="wm-more-item danger" onclick="closeReaderMoreMenu();msgAction('${midJs}','${mbJs}',{destroy:true})">💥 彻底删除邮件</button>
         </div>
       </div>
     </div>
@@ -3332,6 +3352,9 @@ function renderMessageDetail(m) {
           <div class="wm-meta-grid">
             ${detailRows.map(([k, v]) => `<div class="wm-meta-k">${k}</div><div class="wm-meta-v">${v}</div>`).join('')}
           </div>
+          <div style="margin-top:8px;padding-top:7px;border-top:1px dashed #e2e8f0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-sm" style="padding:3px 9px;font-size:11.5px;min-height:26px;" onclick="openRawEmlModal()">🧾 查看原始报文 / 下载 .eml</button>
+          </div>
         </div>
         ${attsHtml ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;">${attsHtml}</div>` : ''}
       </div>
@@ -3357,7 +3380,7 @@ function renderMessageDetail(m) {
     bodyBox.appendChild(iframe);
   } else {
     const pre = document.createElement('pre');
-    pre.style.cssText = 'background:#fff;color:var(--text);white-space:pre-wrap;font-family:inherit;margin:0;padding:0;font-size:14px;line-height:1.7;';
+    pre.style.cssText = 'background:#fff;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-family:inherit;margin:0;padding:0;font-size:14px;line-height:1.7;';
     pre.textContent = textBody || '(空正文)';
     bodyBox.appendChild(pre);
   }
