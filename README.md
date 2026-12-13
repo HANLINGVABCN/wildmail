@@ -204,3 +204,8 @@ export WILDMAIL_URL="https://<你的网页域名>"
 export WILDMAIL_TOKEN="<你的API_TOKEN>"
 python integrations/wildmail-skill/scripts/wildmail_cli.py code --wait 30
 ```
+
+## 许可证
+
+本项目代码采用 [MIT License](LICENSE) 开源。所集成部署的 Stalwart Mail Server 与 Unbound 等第三方组件各自遵循其上游开源许可证。
+
