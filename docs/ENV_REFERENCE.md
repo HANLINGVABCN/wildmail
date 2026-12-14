@@ -14,6 +14,7 @@
 | `WILDMAIL_DISABLE_2FA` | 设为 `1` 或 `true` 时，启动后强制关闭管理员 2FA 二次验证（验证器丢失救命用，生效后请删除该行） | 关闭 |
 | `WILDMAIL_DISABLE_IP_BAN` | 设为 `1` 或 `true` 时，启动后临时跳过全部 IP 封禁拦截（不慎误封自己 IP 时救命用，登录解封/加白后请删除该行） | 关闭 |
 | `WILDMAIL_ENABLE_DOCS` | 设为 `1` 或 `true` 时开启 FastAPI 交互式接口文档（`/docs`、`/redoc`、`/openapi.json`） | 关闭（默认返回 `404`，减少公网暴露面） |
+| `WILDMAIL_ENABLE_AUTH_FAILURE_REPORTS` | 设为 `1` 或 `true` 时保留 Stalwart 默认的出站单封认证失败报告（DMARC `ruf` / SPF / DKIM 失败取证报告）；默认自动关闭以防对方失效报告邮箱产生退信噪声及隐私外泄（不影响 DMARC `rua` 聚合报告） | 关闭（默认自动禁用出站失败报告） |
 | `WILDMAIL_SECRET_KEY` | 数据库敏感信息（Cloudflare 密钥、邮箱密码、2FA 密钥）加密主密钥；想在换机迁移时自行掌控密钥可手动填写任意长随机字符串 | 留空时程序自动随机生成并持久化保存在 `/data/.master.key`（`0600` 权限） |
 | `PUBLIC_IP` | 手动指定服务器公网 IPv4（多 IP 服务器用来指定发信与 DNS 检测所用的 IP） | 留空时自动探测当前服务器公网 IPv4 |
 | `WILDMAIL_DATA_DIR` | 面板 SQLite 数据库（`0600` 权限）与主密钥在容器内的存储目录 | `/data` |

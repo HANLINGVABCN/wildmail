@@ -288,6 +288,10 @@ async def _stalwart_blocklist_bg_loop() -> None:
                     await stalwart.ensure_local_dns_resolver()
                 except Exception:
                     pass
+                try:
+                    await stalwart.ensure_auth_failure_reports_disabled()
+                except Exception:
+                    pass
             if ip_guard.get_config().get("sync_stalwart_blocklist", True):
                 await _run_stalwart_blocklist_sync()
         except Exception:
@@ -322,12 +326,16 @@ async def on_startup() -> None:
             flush=True,
         )
 
-    # Best-effort sync of role-scoped Stalwart SMTP rules & local recursive DNS resolver on startup
+    # Best-effort sync of role-scoped Stalwart SMTP rules, local DNS resolver & outbound failure report policy on startup
     try:
         doms = _get_all_domains()
         if await stalwart.is_bootstrapped():
             try:
                 await stalwart.ensure_local_dns_resolver()
+            except Exception:
+                pass
+            try:
+                await stalwart.ensure_auth_failure_reports_disabled()
             except Exception:
                 pass
             if doms:
@@ -1250,16 +1258,22 @@ async def health_check(sess: dict = Depends(_require_super_admin)) -> dict[str, 
 
     bootstrapped = await stalwart.is_bootstrapped()
     stalwart_dns: dict[str, Any] = {"configured": False}
+    stalwart_auth_reports: dict[str, Any] = {"disabled": False}
     if bootstrapped:
         try:
             stalwart_dns = await stalwart.ensure_local_dns_resolver()
         except Exception as e:
             stalwart_dns = {"configured": False, "error": str(e)}
+        try:
+            stalwart_auth_reports = await stalwart.ensure_auth_failure_reports_disabled()
+        except Exception as e:
+            stalwart_auth_reports = {"disabled": False, "error": str(e)}
     health = await cfdns.run_server_health_check(
         hostname, dns_host=STALWART_DNS_HOST, dns_port=STALWART_DNS_PORT
     )
     health["stalwart_bootstrapped"] = bootstrapped
     health["stalwart_dns_resolver"] = stalwart_dns
+    health["stalwart_auth_failure_reports"] = stalwart_auth_reports
     return health
 
 
@@ -1397,6 +1411,10 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
                 pass
             try:
                 await stalwart.ensure_local_dns_resolver()
+            except Exception:
+                pass
+            try:
+                await stalwart.ensure_auth_failure_reports_disabled()
             except Exception:
                 pass
 

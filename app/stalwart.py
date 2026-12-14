@@ -21,6 +21,9 @@ STALWART_DNS_HOST = os.environ.get("STALWART_DNS_HOST", "unbound").strip()
 STALWART_DNS_PORT = int(os.environ.get("STALWART_DNS_PORT", "53") or 53)
 STALWART_ADMIN_USER = os.environ.get("STALWART_ADMIN_USER", "admin")
 STALWART_ADMIN_PASS = os.environ.get("STALWART_ADMIN_PASS", "wildmail-internal-admin-change-me")
+WILDMAIL_ENABLE_AUTH_FAILURE_REPORTS = os.environ.get(
+    "WILDMAIL_ENABLE_AUTH_FAILURE_REPORTS", ""
+).strip().lower() in ("1", "true", "yes")
 
 USING_MGMT = ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
 USING_MAIL = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"]
@@ -30,6 +33,24 @@ USING_SIEVE = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve"]
 def _basic_header(username: str, password: str) -> dict[str, str]:
     raw = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
     return {"Authorization": f"Basic {raw}", "Content-Type": "application/json"}
+
+
+def _is_stalwart_expr_disabled(val: Any) -> bool:
+    """Return True when a Stalwart v1.x Expression unconditionally evaluates to false/disable."""
+    if isinstance(val, bool):
+        return val is False
+    if isinstance(val, str):
+        return val.strip().lower() in ("false", "disable")
+    if isinstance(val, dict):
+        match_rules = val.get("match")
+        if isinstance(match_rules, (dict, list)) and len(match_rules) > 0:
+            return False
+        else_val = val.get("else")
+        if isinstance(else_val, bool):
+            return else_val is False
+        if isinstance(else_val, str):
+            return else_val.strip().lower() in ("false", "disable")
+    return False
 
 
 class StalwartError(Exception):
@@ -200,6 +221,98 @@ class StalwartClient:
         except Exception:
             pass
         return {"ok": True, "configured": True, "changed": True, "reloaded": reloaded, "ip": target_ip, "port": dns_port}
+
+    async def ensure_auth_failure_reports_disabled(
+        self,
+        enable_reports: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """Disable outbound per-message DMARC (ruf) / SPF / DKIM failure reports in Stalwart v1.x.
+
+        Stalwart enables outbound forensic failure reports by default ([1, 1d]), which leaks
+        message headers/subjects and triggers bounces into Catch-All mailboxes whenever remote
+        domains leave defunct ruf/forensics addresses in DNS. DMARC aggregate (rua) reports are
+        left untouched.
+        """
+        keep_enabled = (
+            WILDMAIL_ENABLE_AUTH_FAILURE_REPORTS if enable_reports is None else bool(enable_reports)
+        )
+        if keep_enabled:
+            return {"ok": True, "disabled": False, "changed": False, "reason": "kept_enabled_by_env"}
+
+        acct = await self.get_mgmt_account_id()
+        targets = (
+            ("dmarc", "x:DmarcReportSettings", "failureSendFrequency"),
+            ("spf", "x:SpfReportSettings", "sendFrequency"),
+            ("dkim", "x:DkimReportSettings", "sendFrequency"),
+        )
+        details: dict[str, dict[str, Any]] = {}
+        changed_any = False
+
+        for key, obj_type, field in targets:
+            try:
+                cur_res = await self.jmap_call(
+                    [[f"{obj_type}/get", {"accountId": acct, "ids": ["singleton"]}, f"rfg_{key}"]]
+                )
+                cur_list = cur_res["methodResponses"][0][1].get("list", [])
+                cur_obj = cur_list[0] if cur_list else {}
+                cur_val = cur_obj.get(field) if isinstance(cur_obj, dict) else None
+                if _is_stalwart_expr_disabled(cur_val):
+                    details[key] = {"ok": True, "disabled": True, "changed": False}
+                    continue
+            except Exception as e:
+                details[key] = {"ok": False, "disabled": False, "changed": False, "reason": f"get_failed: {e}"}
+                continue
+
+            updated = False
+            last_err: Any = None
+            for expr_payload in ({"match": {}, "else": "false"}, {"else": "false"}):
+                try:
+                    set_res = await self.jmap_call(
+                        [
+                            [
+                                f"{obj_type}/set",
+                                {"accountId": acct, "update": {"singleton": {field: expr_payload}}},
+                                f"rfs_{key}",
+                            ]
+                        ]
+                    )
+                    body = set_res["methodResponses"][0][1]
+                    if not body.get("notUpdated"):
+                        updated = True
+                        break
+                    last_err = body.get("notUpdated")
+                except Exception as e:
+                    last_err = str(e)
+
+            if updated:
+                changed_any = True
+                details[key] = {"ok": True, "disabled": True, "changed": True}
+            else:
+                details[key] = {
+                    "ok": False,
+                    "disabled": False,
+                    "changed": False,
+                    "reason": f"set_failed: {last_err}",
+                }
+
+        reloaded = False
+        if changed_any:
+            try:
+                await self.reload_settings()
+                reloaded = True
+            except Exception:
+                pass
+
+        all_ok = all(d.get("ok") for d in details.values())
+        dmarc_disabled = bool(details.get("dmarc", {}).get("disabled"))
+        return {
+            "ok": all_ok,
+            "disabled": all_ok,
+            "dmarc_ruf_disabled": dmarc_disabled,
+            "changed": changed_any,
+            "reloaded": reloaded,
+            "targets": details,
+        }
 
     async def is_bootstrapped(self) -> bool:
         """Return True if Stalwart has completed bootstrap and is serving normal config."""
