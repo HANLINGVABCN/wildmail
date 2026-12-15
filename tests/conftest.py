@@ -331,5 +331,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 @pytest_asyncio.fixture()
 async def client(env):
     transport = httpx.ASGITransport(app=env["main"].app, client=("198.51.100.10", 54321))
-    async with httpx.AsyncClient(transport=transport, base_url="http://panel.example.com") as ac:
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://panel.example.com",
+        headers={"User-Agent": "Mozilla/5.0 (WildMailTest/1.0)"},
+    ) as ac:
         yield ac

@@ -208,7 +208,7 @@ async def test_sec04_domain_lock_blocks_forged_xfh_localhost(env):
 
     # Untrusted public peer spoofing X-Forwarded-Host: localhost must get 404
     t_pub = httpx.ASGITransport(app=main.app, client=("198.51.100.55", 12345))
-    async with httpx.AsyncClient(transport=t_pub, base_url="http://mx.example.com") as ac:
+    async with httpx.AsyncClient(transport=t_pub, base_url="http://mx.example.com", headers={"User-Agent": "Mozilla/5.0"}) as ac:
         r = await ac.get("/api/status", headers={"X-Forwarded-Host": "localhost"})
         assert r.status_code == 404
         r_ok = await ac.get("/api/status", headers={"Host": "panel.example.com"})
@@ -216,7 +216,7 @@ async def test_sec04_domain_lock_blocks_forged_xfh_localhost(env):
 
     # Genuine direct loopback healthcheck without X-Forwarded-For still works
     t_lo = httpx.ASGITransport(app=main.app, client=("127.0.0.1", 12345))
-    async with httpx.AsyncClient(transport=t_lo, base_url="http://127.0.0.1:3000") as ac:
+    async with httpx.AsyncClient(transport=t_lo, base_url="http://127.0.0.1:3000", headers={"User-Agent": "Mozilla/5.0"}) as ac:
         r_lo = await ac.get("/api/status")
         assert r_lo.status_code == 200
         # Proxy on 127.0.0.1 forwarding a non-allowed host with XFF gets 404
