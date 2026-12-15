@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 import httpx
 import pytest
+import pytest_asyncio
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 if str(APP_DIR) not in sys.path:
@@ -327,7 +328,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     ip_guard.flush()
 
 
-@pytest.fixture()
+@pytest_asyncio.fixture()
 async def client(env):
     transport = httpx.ASGITransport(app=env["main"].app, client=("198.51.100.10", 54321))
     async with httpx.AsyncClient(transport=transport, base_url="http://panel.example.com") as ac:
