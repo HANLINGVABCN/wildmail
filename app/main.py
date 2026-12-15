@@ -9,6 +9,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 import pyotp
@@ -23,12 +24,18 @@ from ai_api import build_ai_router
 from invites import build_invite_router, count_pending_applications
 from ip_guard import default_rules, ip_guard, is_private_or_loopback, normalize_ip_or_cidr
 from security import (
+    MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS_COUNT,
+    MAX_TOTAL_ATTACHMENTS_BYTES,
     build_content_disposition,
     get_client_ip,
     is_https_request,
     limiter,
     normalize_subdomain,
+    read_upload_limited,
     safe_attachment_media_type,
+    sanitize_download_filename,
+    validate_blob_id,
 )
 from stalwart import STALWART_URL, StalwartClient, StalwartError
 
@@ -48,6 +55,40 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 _WEB_ALLOWED_HOSTS_CACHE: Optional[set[str]] = None
+_BG_TASKS: set[asyncio.Task] = set()
+_ACME_HTTP: Optional[httpx.AsyncClient] = None
+_ACME_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_DOMAIN_LABEL_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+
+
+def _spawn_bg(coro: Any) -> Optional[asyncio.Task]:
+    try:
+        task = asyncio.get_running_loop().create_task(coro)
+    except RuntimeError:
+        try:
+            coro.close()
+        except Exception:
+            pass
+        return None
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+    return task
+
+
+def _get_acme_http() -> httpx.AsyncClient:
+    global _ACME_HTTP
+    if _ACME_HTTP is None or _ACME_HTTP.is_closed:
+        _ACME_HTTP = httpx.AsyncClient(timeout=10.0, limits=httpx.Limits(max_connections=16, max_keepalive_connections=8))
+    return _ACME_HTTP
+
+
+def _is_valid_hostname(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    return bool(h and len(h) <= 253 and _DOMAIN_LABEL_RE.fullmatch(h))
+
+
+def _is_loopback_peer(peer: str) -> bool:
+    return (peer or "").strip().lower() in ("127.0.0.1", "::1", "localhost")
 
 
 def _parse_host_list(raw: Any) -> list[str]:
@@ -92,7 +133,11 @@ def _set_web_allowed_hosts(hosts: list[str]) -> list[str]:
 
 
 def _extract_request_host(request: Request) -> str:
-    raw = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+    peer = (request.client.host if request.client else "") or ""
+    raw_host = request.headers.get("host") or ""
+    if ip_guard.is_trusted_proxy_peer(peer):
+        raw_host = request.headers.get("x-forwarded-host") or raw_host
+    raw = raw_host.split(",")[0].strip().lower()
     if raw.startswith("[") and "]" in raw:
         return raw[1 : raw.index("]")]
     return raw.split(":", 1)[0].strip(".")
@@ -103,7 +148,36 @@ def _apply_security_headers(response: Response) -> Response:
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+        "frame-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+    )
     return response
+
+
+def _check_csrf_origin(request: Request) -> Optional[Response]:
+    """Reject cross-site state-changing requests authenticated via session cookie."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    # Bearer / X-API-Key automation endpoints are not cookie-authenticated
+    if request.headers.get("authorization") or request.headers.get("x-api-key"):
+        return None
+    if not request.cookies.get("wildmail_session"):
+        return None
+    sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch == "cross-site":
+        return _apply_security_headers(JSONResponse(status_code=403, content={"detail": "已阻止跨站请求 (CSRF)"}))
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        if origin.lower() == "null":
+            return _apply_security_headers(JSONResponse(status_code=403, content={"detail": "请求来源无效 (CSRF)"}))
+        req_host = _extract_request_host(request)
+        origin_host = (urlparse(origin).hostname or "").strip().lower().rstrip(".")
+        if req_host and origin_host and origin_host != req_host:
+            return _apply_security_headers(JSONResponse(status_code=403, content={"detail": "请求来源不匹配 (CSRF)"}))
+    return None
 
 
 @app.middleware("http")
@@ -137,24 +211,45 @@ async def security_headers_middleware(request: Request, call_next):
         allowed_hosts = _get_web_allowed_hosts()
         if allowed_hosts:
             req_host = _extract_request_host(request)
-            if req_host and req_host not in allowed_hosts and req_host not in ("127.0.0.1", "localhost", "::1"):
+            peer = (request.client.host if request.client else "") or ""
+            is_direct_local = (
+                _is_loopback_peer(peer)
+                and not request.headers.get("x-forwarded-for")
+                and not request.headers.get("x-real-ip")
+                and not request.headers.get("cf-connecting-ip")
+                and req_host in ("127.0.0.1", "localhost", "::1")
+            )
+            if not is_direct_local and (not req_host or req_host not in allowed_hosts):
                 return _apply_security_headers(Response(status_code=404))
+
+        csrf_block = _check_csrf_origin(request)
+        if csrf_block is not None:
+            return csrf_block
 
     response = await call_next(request)
     _apply_security_headers(response)
 
     if not path.startswith("/.well-known/acme-challenge/"):
         status = response.status_code
-        ev = ip_guard.classify_event(path, status, user_agent=ua)
         latency_ms = int((time.monotonic() - t0) * 1000)
 
         audit_user = str(getattr(request.state, "audit_user", "") or "")
-        if not audit_user:
-            sess_tok = request.cookies.get("wildmail_session", "")
-            if sess_tok:
-                sess = db.get_session(sess_tok)
-                if sess:
+        is_authenticated_sess = False
+        sess_tok = request.cookies.get("wildmail_session", "")
+        if sess_tok:
+            sess = db.get_session(sess_tok)
+            if sess and not sess.get("pending_2fa"):
+                is_authenticated_sess = True
+                if not audit_user:
                     audit_user = str(sess.get("mailbox_email") or sess.get("username") or "")
+
+        ev = ip_guard.classify_event(
+            path,
+            status,
+            user_agent=ua,
+            authenticated=is_authenticated_sess,
+            sec_fetch_dest=request.headers.get("sec-fetch-dest", ""),
+        )
 
         # Skip noisy self-refreshing GET calls on the IP guard viewer itself when healthy
         is_guard_poll = method == "GET" and status < 400 and path in (
@@ -199,19 +294,20 @@ def _should_sync_ip_to_stalwart(addr: str) -> bool:
 def _schedule_stalwart_block(addr: str) -> None:
     if not _should_sync_ip_to_stalwart(addr):
         return
-    try:
-        asyncio.get_running_loop().create_task(_stalwart_block_safe(addr))
-    except RuntimeError:
-        pass
+    _spawn_bg(_stalwart_block_safe(addr))
 
 
 def _schedule_stalwart_unblock(addr: str) -> None:
     if not addr or is_private_or_loopback(addr):
         return
-    try:
-        asyncio.get_running_loop().create_task(_stalwart_unblock_safe(addr))
-    except RuntimeError:
-        pass
+    _spawn_bg(_stalwart_unblock_safe(addr))
+
+
+def _schedule_stalwart_unblock_batch(addrs: list[str]) -> None:
+    pub = [a for a in addrs if a and not is_private_or_loopback(a)]
+    if not pub:
+        return
+    _spawn_bg(_stalwart_unblock_batch_safe(pub))
 
 
 async def _stalwart_block_safe(addr: str) -> None:
@@ -230,22 +326,40 @@ async def _stalwart_unblock_safe(addr: str) -> None:
         pass
 
 
+async def _stalwart_unblock_batch_safe(addrs: list[str]) -> None:
+    try:
+        if await stalwart.is_bootstrapped():
+            await stalwart.unblock_ips_batch(addrs)
+    except Exception:
+        pass
+
+
 async def _run_stalwart_blocklist_sync() -> dict[str, Any]:
     """Bidirectional sync between WildMail active public IP bans and Stalwart x:BlockedIp (ports 25/465/587/993)."""
     if not await stalwart.is_bootstrapped():
-        return {"ok": False, "pushed": 0, "pulled": 0, "stalwart_total": 0, "error": "Stalwart 尚未完成初始化"}
+        return {"ok": False, "pushed": 0, "pulled": 0, "unblocked": 0, "stalwart_total": 0, "error": "Stalwart 尚未完成初始化"}
+
+    # 0. Purge expired temporary bans from WildMail & Stalwart BEFORE pulling so expired bans never resurrect as permanent
+    expired_ips = [ip for ip in ip_guard.sweep_expired_bans() if not is_private_or_loopback(ip)]
+    unblocked = 0
+    if expired_ips:
+        try:
+            unblocked = await stalwart.unblock_ips_batch(expired_ips)
+        except Exception:
+            unblocked = 0
 
     st_list = await stalwart.list_blocked_ips()
     st_by_addr = {(x.get("address") or "").strip(): x for x in st_list if x.get("address")}
 
-    # 1. Pull mail-port attackers caught by Stalwart into WildMail firewall
+    # 1. Pull mail-port attackers caught by Stalwart into WildMail firewall (skipping just-expired local IPs)
+    expired_set = {x.lower() for x in expired_ips}
     pulled = 0
     for addr, item in st_by_addr.items():
         try:
             norm = normalize_ip_or_cidr(addr)
         except ValueError:
             continue
-        if is_private_or_loopback(norm) or ip_guard.is_whitelisted(norm):
+        if norm.lower() in expired_set or is_private_or_loopback(norm) or ip_guard.is_whitelisted(norm):
             continue
         if not ip_guard.is_ip_currently_banned(norm):
             st_reason = str(item.get("reason") or "mailPortBlock")
@@ -276,7 +390,7 @@ async def _run_stalwart_blocklist_sync() -> dict[str, Any]:
     ]
     pushed = await stalwart.push_blocked_ips_batch(active_public)
     latest = await stalwart.list_blocked_ips()
-    return {"ok": True, "pushed": pushed, "pulled": pulled, "stalwart_total": len(latest)}
+    return {"ok": True, "pushed": pushed, "pulled": pulled, "unblocked": unblocked, "stalwart_total": len(latest)}
 
 
 async def _stalwart_blocklist_bg_loop() -> None:
@@ -309,9 +423,11 @@ async def on_startup() -> None:
     disable_2fa = os.getenv("WILDMAIL_DISABLE_2FA", "").strip().lower() in ("1", "true", "yes")
 
     if env_user and env_pass and (force_reset or not db.get_setting("admin_username")):
-        if len(env_user) >= 2 and len(env_pass) >= 6:
+        if len(env_user) >= 2 and 6 <= len(env_pass) <= db.MAX_PASSWORD_LEN:
             db.set_setting("admin_username", env_user)
-            db.set_setting("admin_password_hash", db.hash_password(env_pass))
+            db.set_setting("admin_password_hash", await db.hash_password_async(env_pass))
+            if force_reset:
+                db.delete_other_panel_admin_sessions()
             if not db.get_secret_setting("totp_secret", ""):
                 db.set_secret_setting("totp_secret", pyotp.random_base32())
             if db.get_setting("totp_enabled") is None or disable_2fa:
@@ -344,14 +460,21 @@ async def on_startup() -> None:
         pass
 
     # Periodic bidirectional sync with Stalwart mail-port IP blocklist
-    try:
-        asyncio.get_running_loop().create_task(_stalwart_blocklist_bg_loop())
-    except RuntimeError:
-        pass
+    _spawn_bg(_stalwart_blocklist_bg_loop())
 
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    global _ACME_HTTP
+    for t in list(_BG_TASKS):
+        t.cancel()
+    if _ACME_HTTP is not None and not _ACME_HTTP.is_closed:
+        try:
+            await _ACME_HTTP.aclose()
+        except Exception:
+            pass
+    _ACME_HTTP = None
+    await stalwart.aclose()
     ip_guard.flush()
 
 
@@ -405,19 +528,6 @@ def _require_super_admin(sess: dict = Depends(_require_session)) -> dict:
 
 
 app.include_router(build_invite_router(stalwart, _require_admin))
-
-
-def _require_api_token(authorization: Optional[str] = Header(default=None)) -> dict:
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="缺少 Bearer API Token")
-    raw = authorization.split(" ", 1)[1].strip()
-    thash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    conn = db.get_conn()
-    row = conn.execute("SELECT * FROM api_tokens WHERE token_hash = ?", (thash,)).fetchone()
-    conn.close()
-    if not row:
-        raise HTTPException(status_code=401, detail="无效的 API Token")
-    return dict(row)
 
 
 def _get_cf_client() -> cfdns.CloudflareClient:
@@ -585,11 +695,14 @@ async def serve_robots() -> Response:
 
 
 @app.get("/.well-known/acme-challenge/{token}")
-async def acme_proxy(token: str) -> Response:
+async def acme_proxy(token: str, request: Request) -> Response:
+    if not _ACME_TOKEN_RE.fullmatch(token or ""):
+        raise HTTPException(status_code=400, detail="Invalid ACME challenge token")
+    ip = get_client_ip(request)
+    limiter.check_and_hit("acme_ip", ip, limit=120, window_sec=60, detail="ACME 请求过于频繁")
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(f"{STALWART_URL}/.well-known/acme-challenge/{token}")
-            return Response(content=r.content, status_code=r.status_code, media_type=r.headers.get("content-type", "text/plain"))
+        r = await _get_acme_http().get(f"{STALWART_URL}/.well-known/acme-challenge/{token}")
+        return Response(content=r.content, status_code=r.status_code, media_type="text/plain")
     except Exception:
         raise HTTPException(status_code=404, detail="ACME challenge not found")
 
@@ -735,14 +848,37 @@ class CodeReq(BaseModel):
     code: str
 
 
+class Disable2FAReq(BaseModel):
+    code: str
+    password: str = ""
+
+
+def _verify_totp_no_replay(secret: str, raw_code: str) -> bool:
+    code = re.sub(r"\s+", "", raw_code or "")
+    if not secret or not re.fullmatch(r"\d{6,8}", code):
+        return False
+    totp = pyotp.TOTP(secret)
+    now_step = int(time.time()) // int(totp.interval)
+    last_step = int(db.get_setting("totp_last_step", -1) or -1)
+    for offset in (-1, 0, 1):
+        step = now_step + offset
+        if step <= last_step:
+            continue
+        if secrets.compare_digest(code, totp.at(step * int(totp.interval))):
+            db.set_setting("totp_last_step", step)
+            return True
+    return False
+
+
 @app.post("/api/setup/enable-2fa")
-async def setup_enable_2fa(req: CodeReq, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+async def setup_enable_2fa(req: CodeReq, request: Request, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    ip = get_client_ip(request)
+    limiter.check_and_hit("2fa_setup_ip", ip, limit=15, window_sec=600, detail="2FA 绑定尝试次数过多")
     secret = db.get_secret_setting("totp_secret", "")
     if not secret:
         raise HTTPException(status_code=400, detail="未生成 2FA 密钥")
-    code = re.sub(r"\s+", "", req.code)
-    if not pyotp.TOTP(secret).verify(code, valid_window=1):
-        raise HTTPException(status_code=400, detail="验证码不正确，请核对手机验证器时间后重试")
+    if not _verify_totp_no_replay(secret, req.code):
+        raise HTTPException(status_code=400, detail="验证码不正确或已使用，请等待下一周期重试")
     db.set_setting("totp_enabled", True)
     db.delete_other_super_admin_sessions(keep_token=sess.get("token", ""))
     return {"ok": True, "totp_enabled": True}
@@ -757,19 +893,39 @@ async def get_2fa_info(sess: dict = Depends(_require_super_admin)) -> dict[str, 
         db.set_secret_setting("totp_secret", secret)
     uname = db.get_setting("admin_username", "admin")
     uri = pyotp.TOTP(secret).provisioning_uri(name=uname, issuer_name="WildMail")
+    qr_url = await asyncio.to_thread(_make_qr_data_url, uri) if not enabled else ""
     return {
         "totp_enabled": enabled,
         "totp_secret": secret if not enabled else "",
-        "totp_qr": _make_qr_data_url(uri) if not enabled else "",
+        "totp_qr": qr_url,
     }
 
 
 @app.post("/api/security/2fa/disable")
-async def disable_2fa(req: CodeReq, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+async def disable_2fa(req: Disable2FAReq, request: Request, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    ip = get_client_ip(request)
+    limiter.check_not_locked("2fa_disable_ip", ip, limit=10, window_sec=600, detail="关闭 2FA 尝试次数过多")
+    if not req.password or len(req.password) > db.MAX_PASSWORD_LEN:
+        limiter.record_failure("2fa_disable_ip", ip)
+        raise HTTPException(status_code=400, detail="请提供当前管理员密码以确认关闭 2FA")
+    mb_email = (sess.get("mailbox_email") or "").strip().lower()
+    if mb_email:
+        mb = _get_mailbox(mb_email)
+        mb_pass = db.decrypt_str_safe(mb["password_enc"], "") if mb else ""
+        pass_ok = bool(mb_pass and secrets.compare_digest(req.password, mb_pass))
+    else:
+        stored_hash = db.get_setting("admin_password_hash", "")
+        pass_ok = await db.verify_password_async(req.password, stored_hash)
+    if not pass_ok:
+        limiter.record_failure("2fa_disable_ip", ip)
+        raise HTTPException(status_code=400, detail="当前密码不正确")
     secret = db.get_secret_setting("totp_secret", "")
-    if not pyotp.TOTP(secret).verify(re.sub(r"\s+", "", req.code), valid_window=1):
-        raise HTTPException(status_code=400, detail="验证码错误")
+    if not _verify_totp_no_replay(secret, req.code):
+        limiter.record_failure("2fa_disable_ip", ip)
+        raise HTTPException(status_code=400, detail="验证码错误或已使用")
+    limiter.clear("2fa_disable_ip", ip)
     db.set_setting("totp_enabled", False)
+    db.set_setting("totp_last_step", -1)
     # Rotate secret for next time and revoke all other super_admin sessions
     db.set_secret_setting("totp_secret", pyotp.random_base32())
     db.delete_other_super_admin_sessions(keep_token=sess.get("token", ""))
@@ -782,13 +938,17 @@ class ChangePasswordReq(BaseModel):
 
 
 @app.post("/api/security/password")
-async def change_admin_password(req: ChangePasswordReq, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+async def change_admin_password(req: ChangePasswordReq, request: Request, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
+    ip = get_client_ip(request)
+    limiter.check_not_locked("chg_pwd_ip", ip, limit=10, window_sec=600, detail="修改密码失败次数过多")
     stored_hash = db.get_setting("admin_password_hash", "")
-    if not db.verify_password(req.old_password, stored_hash):
+    if not await db.verify_password_async(req.old_password, stored_hash):
+        limiter.record_failure("chg_pwd_ip", ip)
         raise HTTPException(status_code=400, detail="当前密码不正确")
-    if len(req.new_password) < 6:
-        raise HTTPException(status_code=400, detail="新密码至少需要 6 位")
-    db.set_setting("admin_password_hash", db.hash_password(req.new_password))
+    if len(req.new_password) < 6 or len(req.new_password) > db.MAX_PASSWORD_LEN:
+        raise HTTPException(status_code=400, detail=f"新密码长度需在 6–{db.MAX_PASSWORD_LEN} 位之间")
+    limiter.clear("chg_pwd_ip", ip)
+    db.set_setting("admin_password_hash", await db.hash_password_async(req.new_password))
     db.delete_other_panel_admin_sessions(keep_token=sess.get("token", ""))
     return {"ok": True}
 
@@ -802,7 +962,7 @@ class IPGuardConfigReq(BaseModel):
     log_max_rows: int = 5000
     trust_loopback_exempt: bool = True
     protect_private_ips: bool = True
-    client_ip_mode: str = "direct"
+    client_ip_mode: str = "proxy"
     trusted_proxies: str = "127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
     escalate_repeat_offenders: bool = True
     subnet_auto_ban_enabled: bool = True
@@ -903,13 +1063,13 @@ async def api_ip_guard_ban_ip(
         norm = normalize_ip_or_cidr(req.ip)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=f"IP 或网段格式无效：{e}")
-    if norm == your_ip or (your_ip and ip_guard.is_whitelisted(norm)):
+    if norm == your_ip or ip_guard.is_whitelisted(norm):
         if ip_guard.is_protected_private(norm):
             raise HTTPException(
                 status_code=400,
                 detail=f"{norm} 属于受保护的回环/内网反代网段（为防止拦断本机反代已禁止封禁；如确需封禁请先在规则页关闭「豁免内网反代网段」）",
             )
-        raise HTTPException(status_code=400, detail="不能封禁当前正在操作的管理 IP 或白名单内的 IP")
+        raise HTTPException(status_code=400, detail="不能封禁当前正在操作的管理 IP 或包含白名单 IP 的网段")
     if "/" in norm and your_ip:
         import ipaddress
         try:
@@ -987,10 +1147,7 @@ async def api_ip_guard_import_bans(
         if ip_guard.get_config().get("sync_stalwart_blocklist", True):
             pub_ips = [x for x in res["imported"] if not is_private_or_loopback(x)]
             if pub_ips:
-                try:
-                    asyncio.get_running_loop().create_task(stalwart.push_blocked_ips_batch(pub_ips))
-                except RuntimeError:
-                    pass
+                _spawn_bg(stalwart.push_blocked_ips_batch(pub_ips))
     return {"ok": True, **res}
 
 
@@ -1032,8 +1189,10 @@ async def api_ip_guard_clear_bans(
     sess: dict = Depends(_require_super_admin),
 ) -> dict[str, Any]:
     mode = req.mode if req.mode in ("expired", "auto", "all") else "expired"
-    cnt = ip_guard.clear_bans(mode=mode)
-    return {"ok": True, "cleared": cnt}
+    removed_ips = ip_guard.clear_bans_returning_ips(mode=mode)
+    if removed_ips:
+        _schedule_stalwart_unblock_batch(removed_ips)
+    return {"ok": True, "cleared": len(removed_ips)}
 
 
 @app.post("/api/security/ip-guard/whitelist")
@@ -1167,12 +1326,17 @@ async def login(req: LoginReq, request: Request, response: Response) -> dict[str
     limiter.check_not_locked("login_ip", ip, limit=20, window_sec=900, detail="登录失败次数过多")
     limiter.check_not_locked("login_pair", ident_key, limit=5, window_sec=900, detail="该账号连续登录失败次数过多")
 
+    if len(req.password) > db.MAX_PASSWORD_LEN:
+        limiter.record_failure("login_ip", ip)
+        limiter.record_failure("login_pair", ident_key)
+        raise HTTPException(status_code=401, detail="账号或密码错误")
+
     stored_user = db.get_setting("admin_username", "")
     stored_hash = db.get_setting("admin_password_hash", "")
     use_secure = is_https_request(request)
 
     # 1. Panel super-admin login (account + password + optional 2FA)
-    if stored_user and ident == stored_user and db.verify_password(req.password, stored_hash):
+    if stored_user and ident == stored_user and await db.verify_password_async(req.password, stored_hash):
         limiter.clear("login_pair", ident_key)
         totp_enabled = bool(db.get_setting("totp_enabled", False))
         token = db.create_session(stored_user, pending_2fa=totp_enabled, role="super_admin", mailbox_email="")
@@ -1190,7 +1354,7 @@ async def login(req: LoginReq, request: Request, response: Response) -> dict[str
     # 2. Domain mailbox login (4-tier role: super_admin > admin > privileged > user)
     mb = _get_mailbox(ident.lower()) if "@" in ident else None
     if mb:
-        mb_pass = db.decrypt_str(mb["password_enc"])
+        mb_pass = db.decrypt_str_safe(mb["password_enc"], "")
         if mb_pass and secrets.compare_digest(req.password, mb_pass):
             limiter.clear("login_pair", ident_key)
             role = db.normalize_role(mb.get("role"), mb.get("is_admin"))
@@ -1231,20 +1395,28 @@ async def verify_login_2fa(
     tok_key = sess["token"]
     limiter.check_not_locked("2fa_tok", tok_key, limit=5, window_sec=600, detail="2FA 验证连续失败，请重新登录")
     secret = db.get_secret_setting("totp_secret", "")
-    if not pyotp.TOTP(secret).verify(re.sub(r"\s+", "", req.code), valid_window=1):
+    if not _verify_totp_no_replay(secret, req.code):
         limiter.record_failure("2fa_ip", ip)
         limiter.record_failure("2fa_tok", tok_key)
-        raise HTTPException(status_code=400, detail="二次验证码不正确")
+        raise HTTPException(status_code=400, detail="二次验证码不正确或已使用")
     limiter.clear("2fa_tok", tok_key)
     db.promote_session(sess["token"])
     return {"ok": True}
 
 
 @app.post("/api/auth/logout")
-async def logout(response: Response, wildmail_session: Optional[str] = Cookie(default=None)) -> dict[str, Any]:
+async def logout(
+    request: Request, response: Response, wildmail_session: Optional[str] = Cookie(default=None)
+) -> dict[str, Any]:
     if wildmail_session:
         db.delete_session(wildmail_session)
-    response.delete_cookie("wildmail_session")
+    response.delete_cookie(
+        "wildmail_session",
+        path="/",
+        httponly=True,
+        secure=is_https_request(request),
+        samesite="lax",
+    )
     return {"ok": True}
 
 
@@ -1381,7 +1553,7 @@ async def api_list_domains(sess: dict = Depends(_require_admin)) -> dict[str, An
 @app.post("/api/domains")
 async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_admin)) -> dict[str, Any]:
     dom = req.domain.strip().lower().rstrip(".")
-    if not re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", dom):
+    if not _is_valid_hostname(dom):
         raise HTTPException(status_code=400, detail="域名格式不正确，例如 example.com 或 lab.example.com")
 
     if _get_domain(dom):
@@ -1389,11 +1561,16 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
 
     localpart = re.sub(r"[^a-z0-9._-]", "", (req.admin_localpart or "admin").strip().lower()) or "admin"
     main_email = f"{localpart}@{dom}"
-    mb_password = req.admin_password.strip() or secrets.token_urlsafe(14)
+    raw_pwd = (req.admin_password or "").strip()
+    if raw_pwd and (len(raw_pwd) < 6 or len(raw_pwd) > db.MAX_PASSWORD_LEN):
+        raise HTTPException(status_code=400, detail=f"管理员邮箱密码长度需在 6–{db.MAX_PASSWORD_LEN} 位之间")
+    mb_password = raw_pwd or secrets.token_urlsafe(14)
 
     existing_domains = _get_all_domains()
     default_host = existing_domains[0]["mail_hostname"] if existing_domains else f"mail.{dom}"
     mail_host = (req.mail_hostname or "").strip().lower().rstrip(".") or default_host
+    if not _is_valid_hostname(mail_host):
+        raise HTTPException(status_code=400, detail="邮局主机名 (mail_hostname) 格式不正确")
 
     try:
         bootstrapped = await stalwart.is_bootstrapped()
@@ -1425,13 +1602,13 @@ async def api_add_domain(req: AddDomainReq, sess: dict = Depends(_require_super_
         )
         dom_id = dom_obj["id"]
 
-        # Ensure primary mailbox exists
+        # Ensure primary mailbox exists (never grant Stalwart engine Admin role to user/catchall mailboxes)
         acct_obj = await stalwart.ensure_user_account(
             email_addr=main_email,
             password=mb_password,
             domain_id=dom_id,
             display_name=localpart,
-            is_admin=True,
+            is_admin=False,
         )
         acct_id = acct_obj["id"]
 
@@ -1541,10 +1718,16 @@ async def api_update_domain(domain: str, req: UpdateDomainReq, sess: dict = Depe
         raise HTTPException(status_code=404, detail="域名不存在")
 
     new_host = req.mail_hostname.strip().lower().rstrip(".") if req.mail_hostname is not None else row["mail_hostname"]
+    if not _is_valid_hostname(new_host):
+        raise HTTPException(status_code=400, detail="邮局主机名 (mail_hostname) 格式不正确")
     new_ca = (1 if req.catchall_enabled else 0) if req.catchall_enabled is not None else row["catchall_enabled"]
     new_wsub = (1 if req.wildcard_subdomain_enabled else 0) if req.wildcard_subdomain_enabled is not None else row["wildcard_subdomain_enabled"]
     new_wsend = (1 if req.wildcard_send_enabled else 0) if req.wildcard_send_enabled is not None else row["wildcard_send_enabled"]
     new_target = req.catchall_target.strip().lower() if req.catchall_target is not None else row["catchall_target"]
+    if req.catchall_target is not None and new_target:
+        target_mb = _get_mailbox(new_target)
+        if not target_mb:
+            raise HTTPException(status_code=400, detail=f"兜底目标邮箱 {new_target} 不存在")
     new_fwd_en = (1 if req.forward_enabled else 0) if req.forward_enabled is not None else row["forward_enabled"]
     new_fwd_to = req.forward_to.strip() if req.forward_to is not None else row["forward_to"]
     new_fwd_keep = (1 if req.forward_keep_copy else 0) if req.forward_keep_copy is not None else row["forward_keep_copy"]
@@ -1605,17 +1788,45 @@ async def api_delete_domain(domain: str, sess: dict = Depends(_require_super_adm
     row = _get_domain(domain)
     if not row:
         raise HTTPException(status_code=404, detail="域名不存在")
+    dom_name = row["domain"].lower()
     try:
+        # Cascade delete all Stalwart accounts & child subdomains belonging to this domain
+        with db.db_conn() as conn:
+            dom_mbs = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM mailboxes WHERE LOWER(domain) = ?", (dom_name,)).fetchall()
+            ]
+        other_managed = {d["domain"].lower() for d in _get_all_domains() if d["domain"].lower() != dom_name}
+        subdomains_to_del: set[str] = set()
+        for m in dom_mbs:
+            if m.get("stalwart_account_id"):
+                try:
+                    await stalwart.delete_account(m["stalwart_account_id"])
+                except Exception:
+                    pass
+            m_dom = (m.get("email") or "").strip().lower().split("@")[-1]
+            if m_dom and m_dom != dom_name and m_dom.endswith("." + dom_name) and m_dom not in other_managed:
+                subdomains_to_del.add(m_dom)
+        for sub_dom in subdomains_to_del:
+            try:
+                await stalwart.delete_domain_by_name(sub_dom)
+            except Exception:
+                pass
         if row.get("stalwart_domain_id"):
             try:
                 await stalwart.delete_domain(row["stalwart_domain_id"])
             except Exception:
                 pass
-        conn = db.get_conn()
-        conn.execute("DELETE FROM domains WHERE domain = ?", (row["domain"],))
-        conn.execute("DELETE FROM mailboxes WHERE domain = ?", (row["domain"],))
-        conn.commit()
-        conn.close()
+        db.delete_sessions_for_domain(dom_name)
+        with db.db_conn() as conn:
+            conn.execute("DELETE FROM domains WHERE domain = ?", (row["domain"],))
+            conn.execute("DELETE FROM mailboxes WHERE LOWER(domain) = ?", (dom_name,))
+            conn.execute(
+                "UPDATE registration_applications SET status = 'rejected', password_enc = '', review_note = '所属域名已删除' "
+                "WHERE LOWER(domain) = ? AND status = 'pending'",
+                (dom_name,),
+            )
+            conn.commit()
         await stalwart.sync_wildcard_rules(_get_all_domains(), _get_all_mailboxes())
         return {"ok": True}
     except Exception as e:
@@ -1625,10 +1836,7 @@ async def api_delete_domain(domain: str, sess: dict = Depends(_require_super_adm
 def _infer_zone_name(row: dict[str, Any]) -> str:
     if row.get("cf_zone_name"):
         return row["cf_zone_name"]
-    parts = row["domain"].split(".")
-    if len(parts) >= 3:
-        return ".".join(parts[-2:])
-    return row["domain"]
+    return cfdns.infer_root_zone(row["domain"])
 
 
 @app.get("/api/domains/{domain}/dns")
@@ -1795,8 +2003,8 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
     if not dom_row:
         raise HTTPException(status_code=404, detail="域名尚未添加")
     lp = re.sub(r"[^a-z0-9._-]", "", req.localpart.strip().lower())
-    if not lp or len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="邮箱前缀无效或密码少于 6 位")
+    if not lp or len(req.password) < 6 or len(req.password) > db.MAX_PASSWORD_LEN:
+        raise HTTPException(status_code=400, detail=f"邮箱前缀无效或密码长度不在 6–{db.MAX_PASSWORD_LEN} 位之间")
     try:
         sub = normalize_subdomain(req.subdomain)
     except ValueError as e:
@@ -1836,7 +2044,7 @@ async def api_create_mailbox(req: CreateMailboxReq, sess: dict = Depends(_requir
             password=req.password,
             domain_id=target_domain_id,
             display_name=req.display_name or lp,
-            is_admin=(target_role == "super_admin"),
+            is_admin=False,
         )
         conn = db.get_conn()
         conn.execute(
@@ -1913,8 +2121,11 @@ async def api_update_mailbox(email_addr: str, req: UpdateMailboxReq, sess: dict 
     new_is_admin = 1 if new_role in ("super_admin", "admin") else 0
     dom_row = _get_domain(mb["domain"])
     cur_pass = db.decrypt_str(mb["password_enc"])
-    pass_changed = bool(req.password and len(req.password.strip()) >= 6)
-    new_pass = req.password.strip() if pass_changed else cur_pass
+    raw_new_pass = req.password.strip() if req.password is not None else ""
+    if raw_new_pass and (len(raw_new_pass) < 6 or len(raw_new_pass) > db.MAX_PASSWORD_LEN):
+        raise HTTPException(status_code=400, detail=f"新密码长度需在 6–{db.MAX_PASSWORD_LEN} 位之间")
+    pass_changed = bool(raw_new_pass)
+    new_pass = raw_new_pass if pass_changed else cur_pass
     new_name = req.display_name if req.display_name is not None else mb["display_name"]
     new_fwd_en = (1 if req.forward_enabled else 0) if req.forward_enabled is not None else mb["forward_enabled"]
     new_fwd_to = req.forward_to.strip() if req.forward_to is not None else mb["forward_to"]
@@ -1928,7 +2139,7 @@ async def api_update_mailbox(email_addr: str, req: UpdateMailboxReq, sess: dict 
                 password=new_pass if pass_changed else "",
                 domain_id=dom_row["stalwart_domain_id"] if dom_row else "",
                 display_name=new_name,
-                is_admin=(new_role == "super_admin"),
+                is_admin=False,
             )
         if req.forward_enabled is not None or req.forward_to is not None or req.forward_keep_copy is not None or req.forward_skip_spam is not None:
             await stalwart.set_user_forwarding(mb["email"], new_pass, bool(new_fwd_en), new_fwd_to, bool(new_fwd_keep), bool(new_fwd_skip))
@@ -1978,7 +2189,7 @@ async def api_delete_mailbox(email_addr: str, sess: dict = Depends(_require_admi
     try:
         del_dom = mb["email"].strip().lower().split("@", 1)[1]
         base_dom = (mb.get("domain") or "").strip().lower()
-        if del_dom != base_dom:
+        if del_dom != base_dom and not _get_domain(del_dom):
             remaining = _get_all_mailboxes()
             still_used = any((m.get("email") or "").strip().lower().endswith("@" + del_dom) for m in remaining)
             if not still_used:
@@ -2022,33 +2233,38 @@ async def api_mailbox_self(sess: dict = Depends(_require_session)) -> dict[str, 
 
 
 @app.post("/api/mailbox/self/password")
-async def api_mailbox_self_password(req: ChangePasswordReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+async def api_mailbox_self_password(
+    req: ChangePasswordReq, request: Request, sess: dict = Depends(_require_session)
+) -> dict[str, Any]:
+    ip = get_client_ip(request)
+    limiter.check_not_locked("self_pwd_ip", ip, limit=10, window_sec=600, detail="修改密码失败次数过多")
     mb_email = (sess.get("mailbox_email") or "").strip().lower()
     if not mb_email:
         raise HTTPException(status_code=400, detail="请使用设置与安全页面修改管理员密码")
     mb = _get_mailbox(mb_email)
     if not mb:
         raise HTTPException(status_code=404, detail="邮箱账号不存在")
-    cur_pass = db.decrypt_str(mb["password_enc"])
-    if not secrets.compare_digest(req.old_password, cur_pass):
+    cur_pass = db.decrypt_str_safe(mb["password_enc"], "")
+    if not cur_pass or not secrets.compare_digest(req.old_password, cur_pass):
+        limiter.record_failure("self_pwd_ip", ip)
         raise HTTPException(status_code=400, detail="当前密码不正确")
     new_pass = req.new_password.strip()
-    if len(new_pass) < 6:
-        raise HTTPException(status_code=400, detail="新密码至少需要 6 位")
+    if len(new_pass) < 6 or len(new_pass) > db.MAX_PASSWORD_LEN:
+        raise HTTPException(status_code=400, detail=f"新密码长度需在 6–{db.MAX_PASSWORD_LEN} 位之间")
+    limiter.clear("self_pwd_ip", ip)
     dom_row = _get_domain(mb["domain"])
     try:
-        mb_role = db.normalize_role(mb.get("role"), mb.get("is_admin"))
         await stalwart.ensure_user_account(
             email_addr=mb["email"],
             password=new_pass,
             domain_id=dom_row["stalwart_domain_id"] if dom_row else "",
             display_name=mb["display_name"],
-            is_admin=(mb_role == "super_admin"),
+            is_admin=False,
         )
-        conn = db.get_conn()
-        conn.execute("UPDATE mailboxes SET password_enc = ? WHERE email = ?", (db.encrypt_str(new_pass), mb["email"]))
-        conn.commit()
-        conn.close()
+        with db.db_conn() as conn:
+            conn.execute("UPDATE mailboxes SET password_enc = ? WHERE email = ?", (db.encrypt_str(new_pass), mb["email"]))
+            conn.commit()
+        db.delete_other_sessions_for_mailbox(mb["email"], keep_token=sess.get("token", ""))
         return {"ok": True}
     except StalwartError as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -2057,13 +2273,14 @@ async def api_mailbox_self_password(req: ChangePasswordReq, sess: dict = Depends
 # ---------------- Webmail (JMAP + Arbitrary Subdomain Send) ----------------
 
 def _resolve_active_mailbox(mailbox_email: str = "") -> dict[str, Any]:
-    if mailbox_email:
-        mb = _get_mailbox(mailbox_email)
-        if mb:
-            return mb
-    conn = db.get_conn()
-    row = conn.execute("SELECT * FROM mailboxes ORDER BY is_admin DESC, created_at ASC LIMIT 1").fetchone()
-    conn.close()
+    req_mb = (mailbox_email or "").strip().lower()
+    if req_mb:
+        mb = _get_mailbox(req_mb)
+        if not mb:
+            raise HTTPException(status_code=404, detail=f"指定的邮箱账号不存在: {req_mb}")
+        return mb
+    with db.db_conn() as conn:
+        row = conn.execute("SELECT * FROM mailboxes ORDER BY is_admin DESC, created_at ASC LIMIT 1").fetchone()
     if not row:
         raise HTTPException(status_code=400, detail="尚未创建任何邮箱，请先添加域名")
     return dict(row)
@@ -2092,12 +2309,24 @@ def _get_privileged_scope(sess: dict) -> tuple[dict[str, Any], Optional[dict[str
 
 
 def _is_direct_catchall_private_msg(msg: dict[str, Any], catchall_email: str) -> bool:
-    """True if message was addressed directly to catchall_email (e.g. admin@domain private mail),
-    not to a wildcard subdomain or alias."""
+    """True if message is private to catchall_email (direct To/Cc/Bcc/Delivered-To/X-Original-To,
+    sent by catchall_email, or a draft) and must NEVER be exposed to privileged users."""
     ca = catchall_email.strip().lower()
-    for field in ("to", "cc"):
+    if not ca:
+        return True
+    kw = msg.get("keywords") or {}
+    if kw.get("$draft"):
+        return True
+    for field in ("to", "cc", "bcc", "from"):
         for item in (msg.get(field) or []):
             if isinstance(item, dict) and (item.get("email") or "").strip().lower() == ca:
+                return True
+    # Check envelope delivery headers to catch Bcc / mailing-list mail delivered directly to catchall_email
+    for hdr_key in ("header:Delivered-To:asText", "header:X-Original-To:asText"):
+        raw_hdr = (msg.get(hdr_key) or "").strip()
+        if raw_hdr:
+            _, parsed_addr = email.utils.parseaddr(raw_hdr)
+            if (parsed_addr or raw_hdr).strip().lower() == ca:
                 return True
     return False
 
@@ -2153,8 +2382,8 @@ async def webmail_list(
         dom_scope = own_mb["domain"].lower()
         if catchall_mb:
             shared_catchall_email = catchall_mb["email"].lower()
-        # Sent/Drafts and custom folder_id belong strictly to the privileged user's own mailbox
-        if effective_role in ("sent", "drafts") or folder_id:
+        # Only inbox/junk wildcard traffic is shared from catchall; sent/drafts/trash/archive/custom belong strictly to own mailbox
+        if effective_role not in ("inbox", "junk") or folder_id:
             all_mbs = [own_mb]
             target_mbs = [own_mb]
         else:
@@ -2171,7 +2400,7 @@ async def webmail_list(
         if mb_filter:
             target_mbs = [m for m in all_mbs if m["email"].lower() == mb_filter]
             if not target_mbs:
-                target_mbs = [all_mbs[0]]
+                raise HTTPException(status_code=404, detail=f"指定的邮箱账号不存在: {mb_filter}")
         elif dom_scope and dom_scope != "all":
             target_mbs = [m for m in all_mbs if m["domain"].lower() == dom_scope]
         else:
@@ -2311,7 +2540,11 @@ async def webmail_list(
 
     merged_messages.sort(key=lambda m: m.get("receivedAt") or "", reverse=True)
     if len(target_mbs) > 1:
+        effective_total = len(merged_messages)
         merged_messages = merged_messages[position : position + limit]
+        has_more = (position + len(merged_messages)) < effective_total
+    else:
+        has_more = (position + len(merged_messages)) < total_count
 
     folders_out = list(agg_folders.values())
     folders_out.sort(
@@ -2330,7 +2563,7 @@ async def webmail_list(
         "total": total_count,
         "position": position,
         "limit": limit,
-        "has_more": (position + len(merged_messages)) < total_count,
+        "has_more": has_more,
         "messages": merged_messages,
         "domain_stats": domain_stats,
         "all_unread": all_unread,
@@ -2338,15 +2571,18 @@ async def webmail_list(
     }
 
 
-async def _ensure_privileged_catchall_msg_allowed(mb: dict[str, Any], pwd: str, msg_id: str, msg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    detail = msg or await stalwart.get_message_detail(mb["email"], pwd, msg_id)
+async def _ensure_privileged_catchall_msg_allowed(
+    mb: dict[str, Any], pwd: str, msg_id: str, msg: Optional[dict[str, Any]] = None
+) -> dict[str, Any]:
+    # ALWAYS peek with mark_seen=False before authorization so forbidden requests never mutate $seen
+    detail = msg or await stalwart.get_message_detail(mb["email"], pwd, msg_id, mark_seen=False)
     if _is_direct_catchall_private_msg(detail, mb["email"]):
         raise HTTPException(status_code=403, detail="无权访问兜底主邮箱的私有直达邮件")
     _, mbs = await stalwart.get_mailboxes(mb["email"], pwd)
-    restricted_ids = {f["id"] for f in mbs if (f.get("role") or "").lower() in ("sent", "drafts")}
+    allowed_ids = {f["id"] for f in mbs if (f.get("role") or "").lower() in ("inbox", "junk")}
     msg_mb_ids = set((detail.get("mailboxIds") or {}).keys())
-    if msg_mb_ids & restricted_ids:
-        raise HTTPException(status_code=403, detail="无权访问兜底主邮箱的已发送或草稿邮件")
+    if not (msg_mb_ids & allowed_ids):
+        raise HTTPException(status_code=403, detail="无权访问兜底主邮箱的非共享文件夹邮件（已发送/草稿/回收站/归档）")
     return detail
 
 
@@ -2359,9 +2595,16 @@ async def webmail_detail(
     mb, is_shared_ca = _resolve_scoped_mailbox(sess, mailbox_email)
     pwd = db.decrypt_str(mb["password_enc"])
     try:
-        msg = await stalwart.get_message_detail(mb["email"], pwd, msg_id)
+        # Always peek first; only mark $seen AFTER authorization passes
+        msg = await stalwart.get_message_detail(mb["email"], pwd, msg_id, mark_seen=False)
         if is_shared_ca:
             await _ensure_privileged_catchall_msg_allowed(mb, pwd, msg_id, msg=msg)
+        if not (msg.get("keywords") or {}).get("$seen"):
+            try:
+                await stalwart.update_message(mb["email"], pwd, msg_id, seen=True)
+                msg.setdefault("keywords", {})["$seen"] = True
+            except Exception:
+                pass
         msg["_mailbox_email"] = mb["email"]
         msg["_domain"] = mb["domain"]
         return {"mailbox_email": mb["email"], "message": msg}
@@ -2449,7 +2692,7 @@ async def webmail_batch_action(req: BatchActionReq, sess: dict = Depends(_requir
         elif role == "privileged":
             own_mb, catchall_mb = _get_privileged_scope(sess)
             scope_targets = [(own_mb, False)]
-            if catchall_mb and effective_role not in ("sent", "drafts") and not req.folder_id:
+            if catchall_mb and effective_role in ("inbox", "junk") and not req.folder_id and not req.destroy:
                 scope_targets.append((catchall_mb, True))
         else:
             all_mbs = _get_all_mailboxes()
@@ -2457,7 +2700,9 @@ async def webmail_batch_action(req: BatchActionReq, sess: dict = Depends(_requir
             dom_scope = (req.domain or "").strip().lower()
             if mb_filter:
                 matched = [m for m in all_mbs if m["email"].lower() == mb_filter]
-                scope_targets = [(m, False) for m in (matched or all_mbs[:1])]
+                if not matched:
+                    raise HTTPException(status_code=404, detail=f"指定的邮箱账号不存在: {mb_filter}")
+                scope_targets = [(m, False) for m in matched]
             elif dom_scope and dom_scope != "all":
                 scope_targets = [(m, False) for m in all_mbs if m["domain"].lower() == dom_scope]
             else:
@@ -2493,7 +2738,7 @@ async def webmail_batch_action(req: BatchActionReq, sess: dict = Depends(_requir
                     mail_filter=mf,
                 )
             if mids:
-                grouped[mb["email"].lower()] = (mb, False, mids)
+                grouped[mb["email"].lower()] = (mb, is_shared_ca, mids)
     else:
         if not req.items:
             return {"ok": True, "count": 0}
@@ -2514,6 +2759,8 @@ async def webmail_batch_action(req: BatchActionReq, sess: dict = Depends(_requir
         for _, (mb, is_shared_ca, mids) in grouped.items():
             pwd = db.decrypt_str(mb["password_enc"])
             if is_shared_ca:
+                if req.destroy:
+                    raise HTTPException(status_code=403, detail="特权用户无权永久销毁共享兜底箱中的邮件")
                 for mid in mids:
                     await _ensure_privileged_catchall_msg_allowed(mb, pwd, mid)
             await stalwart.batch_update_messages(
@@ -2632,6 +2879,8 @@ async def webmail_action(msg_id: str, req: MsgActionReq, sess: dict = Depends(_r
     pwd = db.decrypt_str(mb["password_enc"])
     try:
         if is_shared_ca:
+            if req.destroy:
+                raise HTTPException(status_code=403, detail="特权用户无权永久销毁共享兜底箱中的邮件")
             await _ensure_privileged_catchall_msg_allowed(mb, pwd, msg_id)
         res = await stalwart.update_message(
             mb["email"],
@@ -2659,6 +2908,9 @@ class EmptyFolderReq(BaseModel):
 
 @app.post("/api/webmail/empty-folder")
 async def webmail_empty_folder(req: EmptyFolderReq, sess: dict = Depends(_require_session)) -> dict[str, Any]:
+    target_role = (req.folder_role or "").strip().lower()
+    if target_role not in ("trash", "junk"):
+        raise HTTPException(status_code=400, detail="一键清空仅支持回收站 (trash) 或垃圾邮件 (junk)")
     role = sess.get("role", "user")
     if role in ("user", "privileged"):
         own, _ = _resolve_scoped_mailbox(sess)
@@ -2676,23 +2928,15 @@ async def webmail_empty_folder(req: EmptyFolderReq, sess: dict = Depends(_requir
     try:
         for mb in targets:
             pwd = db.decrypt_str(mb["password_enc"])
-            data = await stalwart.list_messages(
+            ids = await stalwart.query_all_message_ids(
                 mb["email"],
                 pwd,
-                mailbox_id=req.folder_id if (req.folder_id and len(targets) == 1) else None,
-                folder_role=req.folder_role or None,
-                limit=200,
+                mailbox_id=None,
+                folder_role=target_role,
+                max_ids=5000,
             )
-            ids = [m["id"] for m in data.get("messages", [])]
             if ids:
-                sess_j = await stalwart.get_session(mb["email"], pwd)
-                acct = sess_j["primaryAccounts"]["urn:ietf:params:jmap:mail"]
-                await stalwart.jmap_call(
-                    [["Email/set", {"accountId": acct, "destroy": ids}, "del0"]],
-                    using=["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
-                    username=mb["email"],
-                    password=pwd,
-                )
+                await stalwart.batch_update_messages(mb["email"], pwd, ids, destroy=True)
                 deleted_total += len(ids)
         return {"ok": True, "deleted": deleted_total}
     except StalwartError as e:
@@ -2708,6 +2952,8 @@ async def webmail_blob(
     type: str = "application/octet-stream",
     sess: dict = Depends(_require_session),
 ) -> Response:
+    safe_blob = validate_blob_id(blob_id)
+    safe_name = sanitize_download_filename(name)
     mb, is_shared_ca = _resolve_scoped_mailbox(sess, mailbox_email)
     pwd = db.decrypt_str(mb["password_enc"])
     try:
@@ -2720,22 +2966,24 @@ async def webmail_blob(
                 for p in (detail.get(part_list_key) or []):
                     if isinstance(p, dict) and p.get("blobId"):
                         allowed_blobs.add(str(p["blobId"]))
-            if blob_id not in allowed_blobs:
+            if safe_blob not in allowed_blobs:
                 raise HTTPException(status_code=403, detail="该附件不属于当前邮件，拒绝访问")
 
-        content, ctype = await stalwart.download_blob(mb["email"], pwd, blob_id, name=name, content_type=type)
+        content, ctype = await stalwart.download_blob(mb["email"], pwd, safe_blob, name=safe_name, content_type=type)
         safe_mime = safe_attachment_media_type(ctype or type)
         return Response(
             content=content,
             media_type=safe_mime,
             headers={
-                "Content-Disposition": build_content_disposition(name),
+                "Content-Disposition": build_content_disposition(safe_name),
                 "X-Content-Type-Options": "nosniff",
             },
         )
     except HTTPException:
         raise
     except StalwartError as e:
+        if "超过下载上限" in str(e):
+            raise HTTPException(status_code=413, detail=str(e))
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -2850,10 +3098,14 @@ async def webmail_save_draft(
     bcc_list = [x.strip() for x in re.split(r"[,;\n]+", bcc or "") if x.strip()]
 
     atts = await _collect_kept_draft_attachments(sess, draft_id, draft_mailbox_email or mb["email"], keep_blob_ids)
+    total_att_bytes = sum(len(x[1]) for x in atts)
     for f in files or []:
         if f.filename:
-            data = await f.read()
-            atts.append((f.filename, data, f.content_type or "application/octet-stream"))
+            if len(atts) >= MAX_ATTACHMENTS_COUNT:
+                raise HTTPException(status_code=413, detail=f"单封邮件最多允许携带 {MAX_ATTACHMENTS_COUNT} 个附件")
+            data = await read_upload_limited(f, MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENTS_BYTES - total_att_bytes)
+            total_att_bytes += len(data)
+            atts.append((sanitize_download_filename(f.filename), data, f.content_type or "application/octet-stream"))
 
     replace_id = ""
     if draft_id.strip():
@@ -2917,10 +3169,14 @@ async def webmail_send(
     bcc_list = [x.strip() for x in re.split(r"[,;\n]+", bcc) if x.strip()]
 
     atts = await _collect_kept_draft_attachments(sess, draft_id, draft_mailbox_email or mb["email"], keep_blob_ids)
+    total_att_bytes = sum(len(x[1]) for x in atts)
     for f in files or []:
         if f.filename:
-            data = await f.read()
-            atts.append((f.filename, data, f.content_type or "application/octet-stream"))
+            if len(atts) >= MAX_ATTACHMENTS_COUNT:
+                raise HTTPException(status_code=413, detail=f"单封邮件最多允许携带 {MAX_ATTACHMENTS_COUNT} 个附件")
+            data = await read_upload_limited(f, MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENTS_BYTES - total_att_bytes)
+            total_att_bytes += len(data)
+            atts.append((sanitize_download_filename(f.filename), data, f.content_type or "application/octet-stream"))
 
     try:
         res = await stalwart.send_mail_smtp_and_archive(

@@ -15,7 +15,7 @@
 | `WILDMAIL_DISABLE_IP_BAN` | 设为 `1` 或 `true` 时，启动后临时跳过全部 IP 封禁拦截（不慎误封自己 IP 时救命用，登录解封/加白后请删除该行） | 关闭 |
 | `WILDMAIL_ENABLE_DOCS` | 设为 `1` 或 `true` 时开启 FastAPI 交互式接口文档（`/docs`、`/redoc`、`/openapi.json`） | 关闭（默认返回 `404`，减少公网暴露面） |
 | `WILDMAIL_ENABLE_AUTH_FAILURE_REPORTS` | 设为 `1` 或 `true` 时保留 Stalwart 默认的出站单封认证失败报告（DMARC `ruf` / SPF / DKIM 失败取证报告）；默认自动关闭以防对方失效报告邮箱产生退信噪声及隐私外泄（不影响 DMARC `rua` 聚合报告） | 关闭（默认自动禁用出站失败报告） |
-| `WILDMAIL_SECRET_KEY` | 数据库敏感信息（Cloudflare 密钥、邮箱密码、2FA 密钥）加密主密钥；想在换机迁移时自行掌控密钥可手动填写任意长随机字符串 | 留空时程序自动随机生成并持久化保存在 `/data/.master.key`（`0600` 权限） |
+| `WILDMAIL_SECRET_KEY` | 数据库敏感信息（Cloudflare 密钥、邮箱密码、2FA 密钥）加密主密钥；使用带持久化盐的 PBKDF2-HMAC-SHA256 派生（平滑兼容旧版升级）；想在换机迁移时自行掌控密钥可手动填写任意长随机字符串 | 留空时程序自动随机生成并持久化保存在 `/data/.master.key`（`0600` 权限） |
 | `PUBLIC_IP` | 手动指定服务器公网 IPv4（多 IP 服务器用来指定发信与 DNS 检测所用的 IP） | 留空时自动探测当前服务器公网 IPv4 |
 | `WILDMAIL_DATA_DIR` | 面板 SQLite 数据库（`0600` 权限）与主密钥在容器内的存储目录 | `/data` |
 | `STALWART_URL` | 面板连接内部 Stalwart 邮件引擎的 HTTP API 地址 | `http://stalwart:8080` |
@@ -51,6 +51,6 @@ ports:
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     ```
-  - WildMail 仅在直连来源为回环/内网反代地址时信任上述转发头，既能准确按真实客户端 IP 限流防爆破，也会在检测到 `X-Forwarded-Proto: https` 时自动启用 `Secure` 登录 Cookie。
+  - WildMail 默认启用 `proxy` 客户端 IP 模式，仅在直连来源为回环/内网反代地址时信任上述转发头，既能准确按真实客户端 IP 限流防爆破，也会在检测到 `X-Forwarded-Proto: https` 时自动启用 `Secure` 登录 Cookie；如若直连公网暴露则可在「安全与 IP 防护」切换为 `direct` 模式，接入 Cloudflare 时可切换为 `cloudflare` 模式（已校验 Cloudflare 源段防伪造 `CF-Connecting-IP`）。
 - **公网 IP 直接访问（仅建议临时测试）**：将 `127.0.0.1:8080:3000` 改为 `"0.0.0.0:8080:3000"`（或 `"0.0.0.0:80:3000"`），即可通过 `http://<服务器IP>:<端口>` 访问。
-- **关于 `4190` 端口**：`4190` 为 ManageSieve 客户端远程规则管理端口，如果不需要外部邮件客户端直接管理 Sieve 规则，可在生产环境删除该端口映射。
+- **关于 `4190` 端口**：`4190` 为 ManageSieve 客户端远程规则管理端口，默认已收紧为仅本机 `127.0.0.1:4190:4190`；如确需外部邮件客户端直接管理 Sieve 规则，可按需放开为 `"4190:4190"`。

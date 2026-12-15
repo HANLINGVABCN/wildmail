@@ -9,10 +9,12 @@ import ssl
 import uuid
 from email.message import EmailMessage
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiosmtplib
 import httpx
+
+from security import MAX_BLOB_DOWNLOAD_BYTES, sanitize_download_filename, validate_blob_id
 
 
 STALWART_URL = os.environ.get("STALWART_URL", "http://stalwart:8080").rstrip("/")
@@ -28,6 +30,15 @@ WILDMAIL_ENABLE_AUTH_FAILURE_REPORTS = os.environ.get(
 USING_MGMT = ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
 USING_MAIL = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"]
 USING_SIEVE = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve"]
+
+
+_STRICT_FWD_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+
+
+def _check_header_no_crlf(value: str, field_name: str) -> str:
+    if "\r" in value or "\n" in value or "\x00" in value:
+        raise StalwartError(f"邮件头 {field_name} 包含非法换行或控制字符")
+    return value
 
 
 def _basic_header(username: str, password: str) -> dict[str, str]:
@@ -81,6 +92,15 @@ class StalwartClient:
             )
             self._http_loop = loop
         return self._http
+
+    async def aclose(self) -> None:
+        if self._http is not None and not self._http.is_closed:
+            try:
+                await self._http.aclose()
+            except Exception:
+                pass
+        self._http = None
+        self._http_loop = None
 
     def _to_internal_url(self, raw_url: str) -> str:
         p = urlparse(raw_url)
@@ -677,7 +697,7 @@ class StalwartClient:
             "san": mail_hostname,
         }
 
-    async def get_domain_dkim(self, domain_id: str, domain_name: str) -> dict[str, str]:
+    async def get_domain_dkim(self, domain_id: str, domain_name: str, _depth: int = 0) -> dict[str, str]:
         """Retrieve active DKIM selector, algorithm, and DNS TXT value for a domain."""
         acct = await self.get_mgmt_account_id()
         # First inspect x:DkimSignature objects
@@ -745,8 +765,8 @@ class StalwartClient:
                     ]
                 ]
             )
-            if cres["methodResponses"][0][1].get("created"):
-                return await self.get_domain_dkim(domain_id, domain_name)
+            if _depth < 1 and cres["methodResponses"][0][1].get("created"):
+                return await self.get_domain_dkim(domain_id, domain_name, _depth=_depth + 1)
         except Exception:
             pass
 
@@ -776,6 +796,9 @@ class StalwartClient:
                     patch["description"] = display_name
                 if password:
                     patch["credentials"] = {"0": {"@type": "Password", "secret": password}}
+                desired_role = {"@type": "Admin"} if is_admin else {"@type": "User"}
+                if a.get("roles") != desired_role:
+                    patch["roles"] = desired_role
                 if patch:
                     res = await self.jmap_call(
                         [["x:Account/set", {"accountId": acct, "update": {a["id"]: patch}}, "a1"]]
@@ -932,13 +955,18 @@ class StalwartClient:
                 )
                 auth_matches.append({"if": f"({ca_cond}) && ({dom_cond})", "then": "false"})
 
-        # Allow plain/login SASL on submission ports AND internal Docker bridge for WildMail backend
+        # Allow plain/login SASL on submission ports with TLS, or strictly from loopback/RFC1918 Docker bridge
+        rfc1918_172 = " || ".join(f"starts_with(remote_ip, '172.{o}.')" for o in range(16, 32))
+        internal_ip_cond = (
+            f"remote_ip == '127.0.0.1' || remote_ip == '::1' || starts_with(remote_ip, '10.') "
+            f"|| starts_with(remote_ip, '192.168.') || {rfc1918_172}"
+        )
         auth_update = {
             "mustMatchSender": {"match": {str(i): m for i, m in enumerate(auth_matches)}, "else": "true"},
             "saslMechanisms": {
                 "match": {
                     "0": {
-                        "if": "local_port != 25 && (is_tls || contains(remote_ip, '172.') || contains(remote_ip, '10.') || contains(remote_ip, '127.0.0.1') || contains(remote_ip, '::1'))",
+                        "if": f"local_port != 25 && (is_tls || {internal_ip_cond})",
                         "then": "[plain, login, oauthbearer, xoauth2]",
                     }
                 },
@@ -1010,7 +1038,12 @@ class StalwartClient:
         scripts = res["methodResponses"][0][1].get("list", [])
         existing = next((s for s in scripts if s.get("name") == "wildmail-forward"), None)
 
-        targets = [t.strip() for t in re.split(r"[,;\s]+", forward_to or "") if t.strip() and "@" in t]
+        raw_targets = [t.strip() for t in re.split(r"[,;\s]+", forward_to or "") if t.strip()]
+        targets: list[str] = []
+        for t in raw_targets:
+            if not _STRICT_FWD_EMAIL_RE.fullmatch(t) or len(t) > 254:
+                raise StalwartError(f"转发目标邮箱格式无效: {t[:64]}")
+            targets.append(t)
 
         if not enabled or not targets:
             if existing:
@@ -1064,7 +1097,7 @@ class StalwartClient:
         else:
             lines = ['require ["copy"];']
         for idx, t in enumerate(targets):
-            safe_t = t.replace('"', "")
+            safe_t = t.replace("\\", "\\\\").replace('"', '\\"')
             if keep_copy or idx < len(targets) - 1:
                 lines.append(f'redirect :copy "{safe_t}";')
             else:
@@ -1196,6 +1229,7 @@ class StalwartClient:
                             "preview",
                             "hasAttachment",
                             "messageId",
+                            "header:Delivered-To:asText",
                         ],
                     },
                     "g0",
@@ -1547,20 +1581,20 @@ class StalwartClient:
         from_domain = pure_from.split("@", 1)[1] if "@" in pure_from else (auth_user.split("@", 1)[1] if "@" in auth_user else "localhost")
 
         msg = EmailMessage()
-        msg["From"] = (from_addr or auth_user).strip()
+        msg["From"] = _check_header_no_crlf((from_addr or auth_user).strip(), "From")
         if to_addrs:
-            msg["To"] = ", ".join(to_addrs)
+            msg["To"] = _check_header_no_crlf(", ".join(to_addrs), "To")
         if cc_addrs:
-            msg["Cc"] = ", ".join(cc_addrs)
+            msg["Cc"] = _check_header_no_crlf(", ".join(cc_addrs), "Cc")
         if bcc_addrs:
-            msg["Bcc"] = ", ".join(bcc_addrs)
-        msg["Subject"] = subject or ""
+            msg["Bcc"] = _check_header_no_crlf(", ".join(bcc_addrs), "Bcc")
+        msg["Subject"] = _check_header_no_crlf(subject or "", "Subject")
         msg["Date"] = email.utils.formatdate(localtime=True)
         msg["Message-ID"] = f"<{uuid.uuid4().hex}@{from_domain}>"
         if in_reply_to:
-            msg["In-Reply-To"] = in_reply_to
+            msg["In-Reply-To"] = _check_header_no_crlf(in_reply_to, "In-Reply-To")
         if references:
-            msg["References"] = references
+            msg["References"] = _check_header_no_crlf(references, "References")
 
         if body_html and body_text:
             msg.set_content(body_text)
@@ -1622,24 +1656,44 @@ class StalwartClient:
         return {"ok": True, "draft_id": new_id, "mailbox_email": auth_user}
 
     async def download_blob(
-        self, email_addr: str, password: str, blob_id: str, name: str = "attachment", content_type: str = "application/octet-stream"
+        self,
+        email_addr: str,
+        password: str,
+        blob_id: str,
+        name: str = "attachment",
+        content_type: str = "application/octet-stream",
+        max_bytes: int = MAX_BLOB_DOWNLOAD_BYTES,
     ) -> tuple[bytes, str]:
+        safe_blob_id = validate_blob_id(blob_id)
+        safe_name = sanitize_download_filename(name)
+        safe_ct = (content_type or "application/octet-stream").split(";", 1)[0].strip() or "application/octet-stream"
         sess = await self.get_session(email_addr, password)
-        acct = sess["primaryAccounts"]["urn:ietf:params:jmap:mail"]
-        dl_url = self._to_internal_url(
+        acct = str(sess["primaryAccounts"]["urn:ietf:params:jmap:mail"])
+        raw_dl_url = (
             sess["downloadUrl"]
-            .replace("{accountId}", acct)
-            .replace("{blobId}", blob_id)
-            .replace("{name}", name)
-            .replace("{type}", content_type)
+            .replace("{accountId}", quote(acct, safe=""))
+            .replace("{blobId}", quote(safe_blob_id, safe=""))
+            .replace("{name}", quote(safe_name, safe=""))
+            .replace("{type}", quote(safe_ct, safe=""))
         )
+        parsed = urlparse(raw_dl_url)
+        if ".." in parsed.path.split("/") or not parsed.path.startswith("/jmap/download/"):
+            raise StalwartError("非法的 JMAP 附件下载路径")
+        dl_url = self._to_internal_url(raw_dl_url)
         headers = _basic_header(email_addr, password)
         headers.pop("Content-Type", None)
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            r = await client.get(dl_url, headers=headers)
+        chunks: list[bytes] = []
+        total = 0
+        async with self._get_http().stream("GET", dl_url, headers=headers) as r:
             if r.status_code >= 400:
                 raise StalwartError(f"Download blob failed ({r.status_code})")
-            return r.content, r.headers.get("content-type", content_type)
+            async for chunk in r.aiter_bytes(65536):
+                total += len(chunk)
+                if max_bytes > 0 and total > max_bytes:
+                    raise StalwartError(f"附件大小超过下载上限（最大 {max_bytes // (1024 * 1024)} MB）")
+                chunks.append(chunk)
+            resp_ct = r.headers.get("content-type", safe_ct)
+        return b"".join(chunks), resp_ct
 
     async def send_mail_smtp_and_archive(
         self,
@@ -1668,17 +1722,17 @@ class StalwartClient:
         from_domain = pure_from.split("@", 1)[1]
 
         msg = EmailMessage()
-        msg["From"] = from_addr
-        msg["To"] = ", ".join(to_addrs)
+        msg["From"] = _check_header_no_crlf(from_addr, "From")
+        msg["To"] = _check_header_no_crlf(", ".join(to_addrs), "To")
         if cc_addrs:
-            msg["Cc"] = ", ".join(cc_addrs)
-        msg["Subject"] = subject
+            msg["Cc"] = _check_header_no_crlf(", ".join(cc_addrs), "Cc")
+        msg["Subject"] = _check_header_no_crlf(subject, "Subject")
         msg["Date"] = email.utils.formatdate(localtime=True)
         msg["Message-ID"] = f"<{uuid.uuid4().hex}@{from_domain}>"
         if in_reply_to:
-            msg["In-Reply-To"] = in_reply_to
+            msg["In-Reply-To"] = _check_header_no_crlf(in_reply_to, "In-Reply-To")
         if references:
-            msg["References"] = references
+            msg["References"] = _check_header_no_crlf(references, "References")
 
         if body_html and body_text:
             msg.set_content(body_text)
@@ -1857,8 +1911,30 @@ class StalwartClient:
                 pass
         return len(destroyed)
 
+    async def unblock_ips_batch(self, addresses: list[str]) -> int:
+        """Remove multiple IP/CIDR entries from Stalwart x:BlockedIp in safe chunks of 200."""
+        targets = {a.strip().lower() for a in addresses if a and a.strip()}
+        if not targets:
+            return 0
+        existing = await self.list_blocked_ips()
+        ids = [x["id"] for x in existing if (x.get("address") or "").strip().lower() in targets and x.get("id")]
+        if not ids:
+            return 0
+        acct = await self.get_mgmt_account_id()
+        destroyed_total = 0
+        for i in range(0, len(ids), 200):
+            chunk = ids[i : i + 200]
+            res = await self.jmap_call([["x:BlockedIp/set", {"accountId": acct, "destroy": chunk}, "bip2"]])
+            destroyed_total += len(res["methodResponses"][0][1].get("destroyed") or [])
+        if destroyed_total:
+            try:
+                await self.reload_blocked_ips()
+            except Exception:
+                pass
+        return destroyed_total
+
     async def push_blocked_ips_batch(self, addresses: list[str]) -> int:
-        """Push a list of public IP/CIDR entries into Stalwart x:BlockedIp in a single JMAP call."""
+        """Push a list of public IP/CIDR entries into Stalwart x:BlockedIp in safe chunks of 200."""
         clean = [a.strip() for a in addresses if a and a.strip()]
         if not clean:
             return 0
@@ -1868,12 +1944,15 @@ class StalwartClient:
         if not to_add:
             return 0
         acct = await self.get_mgmt_account_id()
-        create_map = {f"b{i}": {"address": a, "reason": "manual"} for i, a in enumerate(to_add[:200])}
-        res = await self.jmap_call([["x:BlockedIp/set", {"accountId": acct, "create": create_map}, "bip3"]])
-        created = res["methodResponses"][0][1].get("created") or {}
-        if created:
+        created_total = 0
+        for offset in range(0, len(to_add), 200):
+            chunk = to_add[offset : offset + 200]
+            create_map = {f"b{i}": {"address": a, "reason": "manual"} for i, a in enumerate(chunk)}
+            res = await self.jmap_call([["x:BlockedIp/set", {"accountId": acct, "create": create_map}, "bip3"]])
+            created_total += len(res["methodResponses"][0][1].get("created") or {})
+        if created_total:
             try:
                 await self.reload_blocked_ips()
             except Exception:
                 pass
-        return len(created)
+        return created_total

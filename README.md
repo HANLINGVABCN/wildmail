@@ -174,7 +174,7 @@ docker compose logs -f --tail 100 stalwart
    - 前端存储型 XSS 转义与 HTML 邮件预览严格 CSP + `no-referrer` 沙箱隔离；
    - 附件下载越权校验、RFC 5987 文件名清洗与可执行 MIME 降级；默认关闭 `/docs` 公开文档、全局安全响应头、改密/切换 2FA 自动吊销其他会话、数据库 `0600` 落盘权限。
 7. **全生态 AI 接入（内置 MCP Server + 跨全域名 HTTP API + 通用 Skill）**：
-   - **内置 Streamable HTTP MCP 服务端（`POST /mcp`）**：兼容 Antigravity、Claude Code、Cursor、Codex、n8n 等客户端，开箱提供 6 个邮件工具；
+   - **内置 Streamable HTTP MCP 服务端（`POST /mcp`）**：兼容 Antigravity、Claude Code、Cursor、Codex、n8n 等客户端，开箱提供 7 个邮件工具；
    - **跨全域名 REST API（`/api/v1/*`）**：支持 `Authorization: Bearer` 与 `X-API-Key` 鉴权、验证码轮询提取、Base64 附件与随机子域发信；
    - **通用 Agent Skill**：仓库内自带 `integrations/wildmail-skill/`（含 `SKILL.md` 与零依赖 `wildmail_cli.py`）。
 

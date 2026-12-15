@@ -72,6 +72,17 @@ def _get_allowed_domains(invite: dict[str, Any]) -> list[str]:
     return all_doms
 
 
+def _release_invite_slot(invite_id: str) -> None:
+    if not invite_id:
+        return
+    with db.db_conn() as conn:
+        conn.execute(
+            "UPDATE invite_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE id = ?",
+            (invite_id,),
+        )
+        conn.commit()
+
+
 def _validate_invite_usable(invite: Optional[dict[str, Any]]) -> dict[str, Any]:
     if not invite:
         raise HTTPException(status_code=404, detail="邀请码不存在，请核对后重试")
@@ -306,7 +317,6 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
             "subdomain": (inv.get("subdomain") or "").strip().lower(),
             "allow_subdomain": bool(inv.get("allow_subdomain", 0)),
             "remaining": remaining,
-            "note": inv.get("note") or "",
         }
 
     @router.post("/api/public/register/send-code")
@@ -381,8 +391,8 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         level = int(inv["level"])
         lp, desired, dom_row = _validate_desired_mailbox(req.localpart, req.domain, inv, req.subdomain)
         password = req.password.strip()
-        if len(password) < 6:
-            raise HTTPException(status_code=400, detail="登录密码至少需要 6 位")
+        if len(password) < 6 or len(password) > db.MAX_PASSWORD_LEN:
+            raise HTTPException(status_code=400, detail=f"登录密码长度需在 6–{db.MAX_PASSWORD_LEN} 位之间")
         display_name = (req.display_name or "").strip() or lp
         contact = (req.contact_email or "").strip().lower()
         if contact and not EMAIL_RE.match(contact):
@@ -453,69 +463,97 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         if not vcode_in:
             raise HTTPException(status_code=400, detail="请输入收到的 6 位邮箱验证码")
 
-        conn = db.get_conn()
-        vrow = conn.execute(
-            """
-            SELECT * FROM reg_verify_codes
-            WHERE invite_id = ? AND LOWER(contact_email) = ? AND LOWER(desired_email) = ? AND used = 0
-            ORDER BY created_at DESC LIMIT 1
-            """,
-            (inv["id"], contact, desired.lower()),
-        ).fetchone()
-        if not vrow:
-            conn.close()
-            raise HTTPException(status_code=400, detail="请先点击发送验证码到该联系邮箱")
-        if now > int(vrow["expires_at"]):
-            conn.close()
-            raise HTTPException(status_code=400, detail="验证码已过期，请重新发送")
-        if int(vrow["attempts"]) >= 5:
-            conn.close()
-            raise HTTPException(status_code=400, detail="验证码输错次数过多，请重新发送")
-        if not secrets.compare_digest(vcode_in, str(vrow["code"])):
-            conn.execute("UPDATE reg_verify_codes SET attempts = attempts + 1 WHERE id = ?", (vrow["id"],))
-            conn.commit()
-            conn.close()
-            raise HTTPException(status_code=400, detail="验证码不正确，请核对后重试")
+        # Atomically verify code, mark code used, and reserve invite quota slot BEFORE Stalwart I/O
+        with db.db_conn() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                vrow = conn.execute(
+                    """
+                    SELECT * FROM reg_verify_codes
+                    WHERE invite_id = ? AND LOWER(contact_email) = ? AND LOWER(desired_email) = ? AND used = 0
+                    ORDER BY created_at DESC LIMIT 1
+                    """,
+                    (inv["id"], contact, desired.lower()),
+                ).fetchone()
+                if not vrow:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="请先点击发送验证码到该联系邮箱")
+                if now > int(vrow["expires_at"]):
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="验证码已过期，请重新发送")
+                if int(vrow["attempts"]) >= 5:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="验证码输错次数过多，请重新发送")
+                if not secrets.compare_digest(vcode_in, str(vrow["code"])):
+                    conn.execute("UPDATE reg_verify_codes SET attempts = attempts + 1 WHERE id = ?", (vrow["id"],))
+                    conn.execute("COMMIT")
+                    raise HTTPException(status_code=400, detail="验证码不正确，请核对后重试")
 
-        conn.execute("UPDATE reg_verify_codes SET used = 1 WHERE id = ?", (vrow["id"],))
-        conn.commit()
-        conn.close()
+                cur_code = conn.execute("UPDATE reg_verify_codes SET used = 1 WHERE id = ? AND used = 0", (vrow["id"],))
+                if cur_code.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="验证码已使用，请勿重复提交")
 
-        # Re-check invite quota right before provisioning
-        fresh_inv = _validate_invite_usable(_get_invite_by_id(inv["id"]))
+                cur_inv = conn.execute(
+                    """
+                    UPDATE invite_codes
+                    SET used_count = used_count + 1
+                    WHERE id = ? AND archived = 0 AND (max_uses = 0 OR used_count < max_uses)
+                    """,
+                    (inv["id"],),
+                )
+                if cur_inv.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="该邀请码已达到使用次数上限或已停用")
+
+                conn.execute("COMMIT")
+            except HTTPException:
+                raise
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
 
         try:
             await _provision_ordinary_mailbox(stalwart, dom_row, desired, password, display_name)
+        except HTTPException:
+            _release_invite_slot(inv["id"])
+            raise
         except StalwartError as e:
+            _release_invite_slot(inv["id"])
             raise HTTPException(status_code=500, detail=f"创建邮箱失败：{e}")
+        except Exception:
+            _release_invite_slot(inv["id"])
+            raise
 
         # Record under invite without retaining password_enc once provisioned
-        conn = db.get_conn()
-        conn.execute(
-            """
-            INSERT INTO registration_applications (
-                id, invite_id, invite_code, invite_level, desired_email, domain,
-                display_name, password_enc, contact_email, reason, status,
-                review_note, reviewed_by, reviewed_at, client_ip, created_at
-            ) VALUES (?, ?, ?, 2, ?, ?, ?, '', ?, ?, 'auto_approved', '二级邀请码验证自动开通', 'system', ?, ?, ?)
-            """,
-            (
-                app_id,
-                fresh_inv["id"],
-                fresh_inv["code"],
-                desired,
-                dom_row["domain"],
-                display_name,
-                contact,
-                reason,
-                now,
-                client_ip,
-                now,
-            ),
-        )
-        conn.execute("UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ?", (fresh_inv["id"],))
-        conn.commit()
-        conn.close()
+        with db.db_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO registration_applications (
+                    id, invite_id, invite_code, invite_level, desired_email, domain,
+                    display_name, password_enc, contact_email, reason, status,
+                    review_note, reviewed_by, reviewed_at, client_ip, created_at
+                ) VALUES (?, ?, ?, 2, ?, ?, ?, '', ?, ?, 'auto_approved', '二级邀请码验证自动开通', 'system', ?, ?, ?)
+                """,
+                (
+                    app_id,
+                    inv["id"],
+                    inv["code"],
+                    desired,
+                    dom_row["domain"],
+                    display_name,
+                    contact,
+                    reason,
+                    now,
+                    client_ip,
+                    now,
+                ),
+            )
+            conn.commit()
 
         # Auto-login as isolated ordinary user mailbox
         token = db.create_session(desired, pending_2fa=False, role="user", mailbox_email=desired)
@@ -594,8 +632,8 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
 
         custom = re.sub(r"[^A-Za-z0-9_-]", "", (req.custom_code or "").strip()).upper()
         if custom:
-            if len(custom) < 4 or len(custom) > 32:
-                raise HTTPException(status_code=400, detail="自定义邀请码长度需为 4–32 位字母数字")
+            if len(custom) < 6 or len(custom) > 32:
+                raise HTTPException(status_code=400, detail="自定义邀请码长度需为 6–32 位字母数字")
             code = custom
             if _get_invite_by_code(code):
                 raise HTTPException(status_code=400, detail=f"邀请码 {code} 已存在")
@@ -644,25 +682,73 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
         req: ReviewAppReq,
         sess: dict = Depends(require_admin),
     ) -> dict[str, Any]:
-        conn = db.get_conn()
-        arow = conn.execute("SELECT * FROM registration_applications WHERE id = ?", (app_id,)).fetchone()
-        conn.close()
-        if not arow:
-            raise HTTPException(status_code=404, detail="申请记录不存在")
-        app_obj = dict(arow)
-        if app_obj["status"] != "pending":
-            raise HTTPException(status_code=400, detail="该申请已处理，无法重复操作")
+        reserved_invite_id = ""
+        with db.db_conn() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                arow = conn.execute("SELECT * FROM registration_applications WHERE id = ?", (app_id,)).fetchone()
+                if not arow:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=404, detail="申请记录不存在")
+                app_obj = dict(arow)
+                if app_obj["status"] != "pending":
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="该申请已处理，无法重复操作")
 
-        inv = _get_invite_by_id(app_obj["invite_id"])
-        if inv and int(inv.get("max_uses") or 0) > 0 and int(inv.get("used_count") or 0) >= int(inv["max_uses"]):
-            raise HTTPException(status_code=400, detail="该邀请码已达使用上限，无法继续通过")
+                inv_row = conn.execute("SELECT * FROM invite_codes WHERE id = ?", (app_obj["invite_id"],)).fetchone()
+                if inv_row:
+                    cur_inv = conn.execute(
+                        """
+                        UPDATE invite_codes
+                        SET used_count = used_count + 1
+                        WHERE id = ? AND (max_uses = 0 OR used_count < max_uses)
+                        """,
+                        (inv_row["id"],),
+                    )
+                    if cur_inv.rowcount != 1:
+                        conn.execute("ROLLBACK")
+                        raise HTTPException(status_code=400, detail="该邀请码已达使用上限，无法继续通过")
+                    reserved_invite_id = str(inv_row["id"])
+
+                cur_app = conn.execute(
+                    "UPDATE registration_applications SET status = 'approving' WHERE id = ? AND status = 'pending'",
+                    (app_id,),
+                )
+                if cur_app.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="该申请已处理，无法重复操作")
+                conn.execute("COMMIT")
+            except HTTPException:
+                raise
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+
+        def _revert_approval() -> None:
+            with db.db_conn() as c_rev:
+                c_rev.execute(
+                    "UPDATE registration_applications SET status = 'pending' WHERE id = ? AND status = 'approving'",
+                    (app_id,),
+                )
+                if reserved_invite_id:
+                    c_rev.execute(
+                        "UPDATE invite_codes SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE id = ?",
+                        (reserved_invite_id,),
+                    )
+                c_rev.commit()
 
         dom_row = _get_domain(app_obj["domain"])
         if not dom_row:
+            _revert_approval()
             raise HTTPException(status_code=404, detail=f"域名 {app_obj['domain']} 已不存在")
 
-        raw_pass = db.decrypt_str(app_obj["password_enc"])
+        raw_pass = db.decrypt_str_safe(app_obj["password_enc"], "")
         if not raw_pass:
+            _revert_approval()
             raise HTTPException(status_code=500, detail="无法解密申请密码")
 
         try:
@@ -673,23 +759,27 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
                 password=raw_pass,
                 display_name=app_obj["display_name"],
             )
+        except HTTPException:
+            _revert_approval()
+            raise
         except StalwartError as e:
+            _revert_approval()
             raise HTTPException(status_code=500, detail=f"创建邮箱失败：{e}")
+        except Exception:
+            _revert_approval()
+            raise
 
         now = int(time.time())
-        conn = db.get_conn()
-        conn.execute(
-            """
-            UPDATE registration_applications
-            SET status = 'approved', password_enc = '', review_note = ?, reviewed_by = ?, reviewed_at = ?
-            WHERE id = ?
-            """,
-            ((req.review_note or "").strip()[:300], sess.get("username") or "admin", now, app_id),
-        )
-        if inv:
-            conn.execute("UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ?", (inv["id"],))
-        conn.commit()
-        conn.close()
+        with db.db_conn() as conn:
+            conn.execute(
+                """
+                UPDATE registration_applications
+                SET status = 'approved', password_enc = '', review_note = ?, reviewed_by = ?, reviewed_at = ?
+                WHERE id = ?
+                """,
+                ((req.review_note or "").strip()[:300], sess.get("username") or "admin", now, app_id),
+            )
+            conn.commit()
 
         # Notify applicant if contact_email provided
         if app_obj.get("contact_email"):
@@ -725,16 +815,18 @@ def build_invite_router(stalwart: StalwartClient, require_admin: Callable) -> AP
 
         now = int(time.time())
         note = (req.review_note or "").strip()[:300]
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE registration_applications
             SET status = 'rejected', password_enc = '', review_note = ?, reviewed_by = ?, reviewed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND status = 'pending'
             """,
             (note, sess.get("username") or "admin", now, app_id),
         )
         conn.commit()
         conn.close()
+        if cur.rowcount != 1:
+            raise HTTPException(status_code=400, detail="该申请已处理，无法重复操作")
 
         if app_obj.get("contact_email"):
             await _try_send_system_mail(

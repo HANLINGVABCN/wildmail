@@ -1,4 +1,5 @@
 import asyncio
+import ipaddress
 import os
 import re
 import socket
@@ -10,6 +11,29 @@ import httpx
 
 
 CF_API_BASE = "https://api.cloudflare.com/client/v4"
+
+_MULTI_PART_TLDS = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk",
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn", "ac.cn",
+    "com.hk", "org.hk", "edu.hk", "gov.hk", "net.hk",
+    "com.tw", "org.tw", "edu.tw", "gov.tw", "net.tw",
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "com.sg", "org.sg", "net.sg", "com.br", "net.br", "org.br",
+    "co.kr", "or.kr", "co.nz", "net.nz", "org.nz",
+    "co.in", "net.in", "org.in", "com.mx", "org.mx",
+}
+
+
+def infer_root_zone(domain: str) -> str:
+    dom = (domain or "").strip().lower().rstrip(".")
+    parts = [p for p in dom.split(".") if p]
+    if len(parts) <= 2:
+        return dom
+    tail2 = ".".join(parts[-2:])
+    if tail2 in _MULTI_PART_TLDS:
+        return ".".join(parts[-3:]) if len(parts) >= 3 else dom
+    return tail2
 
 
 class CloudflareError(Exception):
@@ -56,19 +80,30 @@ class CloudflareClient:
         else:
             async with httpx.AsyncClient(timeout=20.0) as client:
                 r = await client.request(method, f"{CF_API_BASE}{path}", headers=self._headers(), **kwargs)
-        data = r.json()
-        if r.status_code >= 400 or not data.get("success", False):
-            errs = data.get("errors") or [{"message": r.text[:200]}]
-            msg = "; ".join(e.get("message", str(e)) for e in errs)
+        try:
+            data = r.json()
+        except ValueError:
+            raise CloudflareError(f"Cloudflare API 返回非 JSON 响应 (HTTP {r.status_code}): {r.text[:200]}")
+        if r.status_code >= 400 or not isinstance(data, dict) or not data.get("success", False):
+            errs = (data.get("errors") if isinstance(data, dict) else None) or [{"message": r.text[:200]}]
+            msg = "; ".join(e.get("message", str(e)) if isinstance(e, dict) else str(e) for e in errs)
             raise CloudflareError(f"Cloudflare API 错误: {msg}")
         return data
 
     async def list_zones(self) -> list[dict[str, Any]]:
-        data = await self._req("GET", "/zones", params={"per_page": 50})
-        return [
-            {"id": z["id"], "name": z["name"], "status": z.get("status", "")}
-            for z in data.get("result", [])
-        ]
+        out: list[dict[str, Any]] = []
+        page = 1
+        while page <= 50:
+            data = await self._req("GET", "/zones", params={"per_page": 50, "page": page})
+            batch = data.get("result") or []
+            for z in batch:
+                out.append({"id": z["id"], "name": z["name"], "status": z.get("status", "")})
+            info = data.get("result_info") or {}
+            total_pages = int(info.get("total_pages") or 1)
+            if page >= total_pages or not batch:
+                break
+            page += 1
+        return out
 
     @staticmethod
     def match_zone(zones: list[dict[str, Any]], fqdn: str) -> Optional[dict[str, Any]]:
@@ -86,13 +121,23 @@ class CloudflareClient:
         return self.match_zone(zones, domain)
 
     async def list_dns_records(self, zone_id: str, rtype: Optional[str] = None, name: Optional[str] = None) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"per_page": 200}
-        if rtype:
-            params["type"] = rtype
-        if name:
-            params["name"] = name
-        data = await self._req("GET", f"/zones/{zone_id}/dns_records", params=params)
-        return data.get("result", [])
+        out: list[dict[str, Any]] = []
+        page = 1
+        while page <= 50:
+            params: dict[str, Any] = {"per_page": 200, "page": page}
+            if rtype:
+                params["type"] = rtype
+            if name:
+                params["name"] = name
+            data = await self._req("GET", f"/zones/{zone_id}/dns_records", params=params)
+            batch = data.get("result") or []
+            out.extend(batch)
+            info = data.get("result_info") or {}
+            total_pages = int(info.get("total_pages") or 1)
+            if page >= total_pages or not batch:
+                break
+            page += 1
+        return out
 
     async def upsert_dns_record(
         self,
@@ -252,17 +297,38 @@ def build_expected_dns_records(
             return fqdn[: -len(suffix)]
         return fqdn
 
-    spf_val = f"v=spf1 ip4:{public_ip} mx ~all" if public_ip else f"v=spf1 mx a:{host} ~all"
+    ip_obj = None
+    if public_ip:
+        try:
+            ip_obj = ipaddress.ip_address(public_ip.strip())
+        except ValueError:
+            ip_obj = None
+
+    if ip_obj is not None and ip_obj.version == 6:
+        addr_rtype = "AAAA"
+        addr_label = "邮局主机 AAAA 记录（必须灰云直连）"
+        spf_val = f"v=spf1 ip6:{ip_obj} mx ~all"
+        addr_content = str(ip_obj)
+    elif ip_obj is not None:
+        addr_rtype = "A"
+        addr_label = "邮局主机 A 记录（必须灰云直连）"
+        spf_val = f"v=spf1 ip4:{ip_obj} mx ~all"
+        addr_content = str(ip_obj)
+    else:
+        addr_rtype = "A"
+        addr_label = "邮局主机 A 记录（必须灰云直连）"
+        spf_val = f"v=spf1 mx a:{host} ~all"
+        addr_content = "<服务器公网IPv4>"
     dmarc_val = "v=DMARC1; p=none; sp=none; adkim=r; aspf=r"
 
     records: list[dict[str, Any]] = [
         {
             "key": "a_mail",
-            "label": "邮局主机 A 记录（必须灰云直连）",
-            "type": "A",
+            "label": addr_label,
+            "type": addr_rtype,
             "fqdn": host,
             "host_rel": rel_name(host),
-            "content": public_ip or "<服务器公网IPv4>",
+            "content": addr_content,
             "priority": None,
             "proxied": False,
             "match_prefix": None,
@@ -411,16 +477,16 @@ async def _verify_single_record(rec: dict[str, Any], public_ip: str = "") -> dic
     def _norm_ws(s: str) -> str:
         return re.sub(r"\s+", " ", (s or "").strip().strip('"')).lower()
 
-    if rtype == "A":
+    if rtype in ("A", "AAAA"):
         ok = expected in actual_list
         actual_display = ", ".join(actual_list)
         if not actual_list:
-            hint = "未查到 A 记录，请添加并确保为仅 DNS（灰云）"
+            hint = f"未查到 {rtype} 记录，请添加并确保为仅 DNS（灰云）"
         elif not ok:
-            hint = f"当前解析为 {actual_display}（若为 104.x/172.67.x 请关闭 Cloudflare 代理）"
+            hint = f"当前解析为 {actual_display}（若为 Cloudflare 代理 IP 请关闭代理）"
         elif len(actual_list) > 1:
             diff_ok = True
-            hint = "已包含本机 IP，但同时存在多条 A 记录（不冲突）"
+            hint = f"已包含本机 IP，但同时存在多条 {rtype} 记录（不冲突）"
     elif rtype == "MX":
         hosts = [a.split()[-1].lower() for a in actual_list]
         ok = expected.lower() in hosts
@@ -441,9 +507,10 @@ async def _verify_single_record(rec: dict[str, Any], public_ip: str = "") -> dic
             if spf_recs:
                 actual_display = "\n".join(spf_recs)
                 joined = " ".join(spf_recs)
-                ok = (not public_ip) or (f"ip4:{public_ip}" in joined) or ("mx" in joined)
+                ip_token = f"ip6:{public_ip}" if (public_ip and ":" in public_ip) else (f"ip4:{public_ip}" if public_ip else "")
+                ok = (not ip_token) or (ip_token in joined) or ("mx" in joined)
                 if not ok:
-                    hint = f"SPF 未包含服务器 IP（ip4:{public_ip}）"
+                    hint = f"SPF 未包含服务器 IP（{ip_token}）"
                 elif len(spf_recs) != 1 or _norm_ws(spf_recs[0]) != _norm_ws(expected):
                     diff_ok = True
                     hint = "SPF 已包含发信授权且可正常使用，但包含自定义参数或与默认模板略有差异（不冲突）"
@@ -549,18 +616,24 @@ def _check_ptr_and_rbl_sync(public_ip: str, mail_hostname: str) -> dict[str, Any
     else:
         ptr_detail = f"当前 PTR 为 {ptr_val}，与邮局主机名 {mail_hostname} 不一致（建议在 VPS 后台修改以提高进收件箱率）"
 
-    rev_octets = ".".join(reversed(public_ip.split(".")))
     rbl_items = []
     all_clean = True
-    for bl, label in [
-        ("bl.spamcop.net", "SpamCop"),
-        ("b.barracudacentral.org", "Barracuda"),
-    ]:
-        hits = _query_dns_sync(f"{rev_octets}.{bl}", "A")
-        clean = len(hits) == 0
-        if not clean:
-            all_clean = False
-        rbl_items.append({"name": label, "zone": bl, "clean": clean, "hits": hits})
+    is_v4 = False
+    try:
+        is_v4 = ipaddress.ip_address(public_ip.strip()).version == 4
+    except ValueError:
+        is_v4 = False
+    if is_v4:
+        rev_octets = ".".join(reversed(public_ip.strip().split(".")))
+        for bl, label in [
+            ("bl.spamcop.net", "SpamCop"),
+            ("b.barracudacentral.org", "Barracuda"),
+        ]:
+            hits = _query_dns_sync(f"{rev_octets}.{bl}", "A")
+            clean = len(hits) == 0
+            if not clean:
+                all_clean = False
+            rbl_items.append({"name": label, "zone": bl, "clean": clean, "hits": hits})
 
     return {
         "ptr": {"ok": ptr_ok, "value": ptr_val, "detail": ptr_detail},
