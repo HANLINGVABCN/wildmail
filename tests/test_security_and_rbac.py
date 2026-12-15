@@ -194,9 +194,11 @@ async def test_sec03_probe_trap_exempts_authenticated_and_image_subresource(env,
     assert r_auth.status_code == 404
     assert ig.check_ban("198.51.100.10") is None
 
-    # Verify frontend HTML preview omits allow-same-origin and uses DOMParser
+    # Verify frontend HTML preview omits allow-same-origin from sandbox and uses DOMParser
     index_html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "allow-same-origin" not in index_html
+    import re
+    assert "iframe.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox')" in index_html
+    assert not re.search(r"sandbox['\",\s=]+[^;>\n]*allow-same-origin", index_html, re.I)
     assert "DOMParser().parseFromString" in index_html
     assert "加载远程图片" in index_html
 
