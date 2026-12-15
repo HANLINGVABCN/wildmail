@@ -1646,7 +1646,7 @@
 
         <div id="aisub-mcp">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
-            <span class="muted">内置标准 Streamable HTTP MCP 服务端，无需额外容器；复制下方 JSON 填入任意 MCP 客户端即可获得 6 个邮件工具：</span>
+            <span class="muted">内置标准 Streamable HTTP MCP 服务端，无需额外容器；复制下方 JSON 填入任意 MCP 客户端即可获得 7 个邮件工具：</span>
             <button class="btn-sm" onclick="copyText(document.getElementById('ai-mcp-demo').textContent)">📋 复制 MCP 配置</button>
           </div>
           <pre id="ai-mcp-demo"></pre>
@@ -2783,7 +2783,11 @@ function changeMailPageLimit(val) {
   loadWebmail();
 }
 
+let _loadWebmailSeq = 0;
+let _openMessageSeq = 0;
+
 async function loadWebmail(roleOverride, silent=false) {
+  const reqSeq = ++_loadWebmailSeq;
   if (!S.mailboxes.length) {
     document.getElementById('wm-empty-guide').classList.remove('hidden');
     const dw = document.getElementById('wm-domain-wrap');
@@ -2817,6 +2821,7 @@ async function loadWebmail(roleOverride, silent=false) {
 
   try {
     const data = await api('/api/webmail/messages?' + params.toString());
+    if (reqSeq !== _loadWebmailSeq) return;
     S.folders = data.mailboxes || [];
     S.folderOwnerMailbox = data.folder_owner_mailbox || S.folderOwnerMailbox || '';
     if (!S.activeFolderId) S.activeFolderRole = data.activeFolderRole || S.activeFolderRole || 'inbox';
@@ -2911,7 +2916,7 @@ async function loadWebmail(roleOverride, silent=false) {
       pager.classList.add('hidden');
     }
 
-    S.selectAllScope = false;
+    if (!silent) S.selectAllScope = false;
     renderMailList();
   } catch (e) { if (!silent) toast('读取邮件失败: ' + e.message, 'err'); }
 }
@@ -3146,6 +3151,7 @@ function parseAuthBadges(authText) {
 }
 
 async function openMessage(msgId, mbEmail) {
+  const reqSeq = ++_openMessageSeq;
   setMobileReading(true);
   document.getElementById('wm-detail-pane').innerHTML = `<div class="wm-mobile-back">
     <button class="btn-sm" onclick="closeMobileReading()">← 返回邮件列表</button>
@@ -3153,10 +3159,12 @@ async function openMessage(msgId, mbEmail) {
   </div><div style="padding:36px;text-align:center;color:var(--muted);">加载邮件中...</div>`;
   try {
     const res = await api(`/api/webmail/messages/${encodeURIComponent(msgId)}?` + new URLSearchParams({ mailbox_email: mbEmail || '' }).toString());
-    S.activeMsg = res.message; S.showRawText = false;
+    if (reqSeq !== _openMessageSeq) return;
+    S.activeMsg = res.message; S.showRawText = false; S.allowRemoteImages = false;
     renderMessageDetail(S.activeMsg);
     loadWebmail(undefined, true);
   } catch (e) {
+    if (reqSeq !== _openMessageSeq) return;
     document.getElementById('wm-detail-pane').innerHTML = `<div class="wm-mobile-back">
       <button class="btn-sm" onclick="closeMobileReading()">← 返回邮件列表</button>
     </div><div style="padding:24px;color:var(--danger);">加载失败: ${esc(e.message)}</div>`;
@@ -3363,20 +3371,36 @@ function renderMessageDetail(m) {
 
   const bodyBox = document.getElementById('wm-body-render');
   if (htmlBody && !S.showRawText) {
+    const hasRemoteRef = /(?:src|href|url\s*\()\s*=?\s*['"]?\s*https?:\/\//i.test(htmlBody);
+    if (hasRemoteRef && !S.allowRemoteImages) {
+      const banner = document.createElement('div');
+      banner.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;margin-bottom:8px;border-radius:8px;background:#fefce8;border:1px solid #fde68a;color:#854d0e;font-size:12px;';
+      banner.innerHTML = '<span>🛡️ 为防止发件人追踪及误触安全规则，已默认拦截远程图片与外部资源。</span><button type="button" class="btn-sm" style="flex-shrink:0;" onclick="S.allowRemoteImages=true;renderMessageDetail(S.activeMsg)">加载远程图片</button>';
+      bodyBox.appendChild(banner);
+    }
     const iframe = document.createElement('iframe');
     iframe.className = 'wm-iframe';
-    iframe.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+    // Strictly omit allow-same-origin so untrusted HTML emails can never read cookies or hit same-origin endpoints
+    iframe.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
-    const cspMeta = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: cid: https: http:; style-src \'unsafe-inline\' https: http:; font-src data: https: http:; base-uri \'none\'; form-action \'none\';">';
-    iframe.srcdoc = /<head[\s>]/i.test(htmlBody)
-      ? htmlBody.replace(/<head([^>]*)>/i, `<head$1>${cspMeta}`)
-      : `<!doctype html><html><head><meta charset="utf-8">${cspMeta}</head><body>${htmlBody}</body></html>`;
-    iframe.onload = () => {
-      try {
-        const h = iframe.contentDocument.documentElement.scrollHeight;
-        if (h > 200) iframe.style.height = (h + 28) + 'px';
-      } catch {}
-    };
+    iframe.style.minHeight = '520px';
+    const cspPolicy = S.allowRemoteImages
+      ? "default-src 'none'; img-src data: cid: https: http:; style-src 'unsafe-inline' https: http:; font-src data: https: http:; base-uri 'none'; form-action 'none';"
+      : "default-src 'none'; img-src data: cid:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none';";
+    try {
+      const parsedDoc = new DOMParser().parseFromString(htmlBody, 'text/html');
+      parsedDoc.querySelectorAll('script, iframe, object, embed, base, meta[http-equiv="refresh" i], meta[http-equiv="content-security-policy" i]').forEach(el => el.remove());
+      const meta = parsedDoc.createElement('meta');
+      meta.setAttribute('http-equiv', 'Content-Security-Policy');
+      meta.setAttribute('content', cspPolicy);
+      parsedDoc.head.insertBefore(meta, parsedDoc.head.firstChild);
+      const charset = parsedDoc.createElement('meta');
+      charset.setAttribute('charset', 'utf-8');
+      parsedDoc.head.insertBefore(charset, meta);
+      iframe.srcdoc = '<!doctype html>' + parsedDoc.documentElement.outerHTML;
+    } catch {
+      iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${cspPolicy}"></head><body><pre>${esc(textBody || '(HTML 解析失败)')}</pre></body></html>`;
+    }
     bodyBox.appendChild(iframe);
   } else {
     const pre = document.createElement('pre');
@@ -4404,9 +4428,9 @@ async function loadAccountTab() {
     const rm = roleMeta(info.role || 'user');
     document.getElementById('self-client-box').innerHTML = `<table>
       <tr><td>当前权限级别</td><td>${roleBadgeHtml(info.role || 'user')} <span class="muted" style="margin-left:6px;font-size:12px;">${esc(rm.desc)}</span></td></tr>
-      <tr><td>邮箱用户名</td><td><code>${esc(info.email)}</code> <button class="btn-sm" onclick="copyText('${esc(info.email)}')">复制</button></td></tr>
+      <tr><td>邮箱用户名</td><td><code>${esc(info.email)}</code> <button class="btn-sm" onclick="copyText('${escJs(info.email)}')">复制</button></td></tr>
       ${info.role === 'privileged' ? `<tr><td>泛子域/别名范围</td><td><code>*@${esc(info.domain)}</code> 与 <code>*@*.${esc(info.domain)}</code>（网页邮箱可直接任意收发）</td></tr>` : ''}
-      <tr><td>IMAP 收信</td><td><code>${esc(host)}</code> · <code>993</code> (SSL) / <code>143</code> (STARTTLS) <button class="btn-sm" onclick="copyText('${esc(host)}')">复制</button></td></tr>
+      <tr><td>IMAP 收信</td><td><code>${esc(host)}</code> · <code>993</code> (SSL) / <code>143</code> (STARTTLS) <button class="btn-sm" onclick="copyText('${escJs(host)}')">复制</button></td></tr>
       <tr><td>SMTP 发信</td><td><code>${esc(host)}</code> · <code>465</code> (SSL) / <code>587</code> (STARTTLS)</td></tr>
       <tr><td>自动转发</td><td>${info.forward_enabled && info.forward_to ? `<span class="badge badge-ok">→ ${esc(info.forward_to)}</span>` : '<span class="muted">未开启</span>'}</td></tr>
     </table>`;
@@ -4513,7 +4537,7 @@ async function loadSecurityTab() {
     loadIpGuard();
     S.certs = tlsRes.certificates || [];
     document.getElementById('sec-2fa-box').innerHTML = info.totp_enabled
-      ? `<div style="margin-bottom:10px;"><span class="badge badge-ok">✅ 已开启二次验证</span></div><div class="row-inline"><input id="sec-dis-code" placeholder="输入 6 位动态码以关闭" style="max-width:200px;" /><button class="btn-danger btn-sm" onclick="disable2FA()">关闭 2FA</button></div>`
+      ? `<div style="margin-bottom:10px;"><span class="badge badge-ok">✅ 已开启二次验证</span></div><div class="row-inline" style="flex-wrap:wrap;gap:8px;"><input id="sec-dis-pass" type="password" placeholder="输入当前管理员密码" style="max-width:200px;" /><input id="sec-dis-code" placeholder="输入 6 位动态码以关闭" style="max-width:180px;" /><button class="btn-danger btn-sm" onclick="disable2FA()">关闭 2FA</button></div>`
       : `<div style="margin-bottom:8px;"><span class="badge badge-warn">未开启二次验证</span></div><div class="qr-box"><img src="${info.totp_qr}" /><div>密钥：<code>${esc(info.totp_secret)}</code></div></div><div class="row-inline"><input id="sec-en-code" placeholder="输入 6 位动态码" style="max-width:200px;" /><button class="btn-primary btn-sm" onclick="enable2FA()">验证并开启</button></div>`;
     document.getElementById('tls-status-box').innerHTML = S.certs.length
       ? `<table><thead><tr><th>域名 (SAN)</th><th>签发方</th><th>到期时间</th></tr></thead><tbody>${S.certs.map(c => `<tr><td><code>${esc((c.sans||[]).join(', '))}</code></td><td>${esc(c.issuer||'-')}</td><td>${esc((c.not_after||'').slice(0,10))}</td></tr>`).join('')}</tbody></table>`
@@ -4521,7 +4545,7 @@ async function loadSecurityTab() {
     const host = S.domains.length ? S.domains[0].mail_hostname : (S.status.mail_hostname || 'mail.example.com');
     const domHint = S.domains.length ? S.domains[0].domain : 'example.com';
     document.getElementById('client-guide-box').innerHTML = `<table>
-      <tr><td>IMAP 收信</td><td><code>${esc(host)}</code> · <code>993</code> (SSL) / <code>143</code> (STARTTLS) <button class="btn-sm" onclick="copyText('${esc(host)}')">复制</button></td></tr>
+      <tr><td>IMAP 收信</td><td><code>${esc(host)}</code> · <code>993</code> (SSL) / <code>143</code> (STARTTLS) <button class="btn-sm" onclick="copyText('${escJs(host)}')">复制</button></td></tr>
       <tr><td>SMTP 发信</td><td><code>${esc(host)}</code> · <code>465</code> (SSL) / <code>587</code> (STARTTLS)</td></tr>
       <tr><td>登录用户名</td><td>填写任意已创建的完整邮箱地址（例如 <code>user@${esc(domHint)}</code> 或子域邮箱）</td></tr>
       <tr><td>登录密码</td><td>对应邮箱账号的登录密码（非面板超级管理员密码）</td></tr></table>`;
@@ -4646,7 +4670,7 @@ async function doChangePassword() {
   } catch (e) { toast(e.message, 'err'); }
 }
 async function enable2FA() { try { await api('/api/setup/enable-2fa', { method: 'POST', body: JSON.stringify({ code: document.getElementById('sec-en-code').value.trim() }) }); toast('2FA 已开启'); await refreshCoreData(); loadSecurityTab(); } catch (e) { toast(e.message, 'err'); } }
-async function disable2FA() { try { await api('/api/security/2fa/disable', { method: 'POST', body: JSON.stringify({ code: document.getElementById('sec-dis-code').value.trim() }) }); toast('2FA 已关闭'); await refreshCoreData(); loadSecurityTab(); } catch (e) { toast(e.message, 'err'); } }
+async function disable2FA() { try { await api('/api/security/2fa/disable', { method: 'POST', body: JSON.stringify({ password: document.getElementById('sec-dis-pass').value, code: document.getElementById('sec-dis-code').value.trim() }) }); toast('2FA 已关闭'); await refreshCoreData(); loadSecurityTab(); } catch (e) { toast(e.message, 'err'); } }
 async function createApiToken() { try { const r = await api('/api/tokens', { method: 'POST', body: JSON.stringify({ name: document.getElementById('tok-name').value.trim() || 'default' }) }); document.getElementById('new-token-val').textContent = r.token; document.getElementById('new-token-banner').classList.remove('hidden'); document.getElementById('tok-name').value = ''; loadSecurityTab(); } catch (e) { toast(e.message, 'err'); } }
 async function delToken(id) { await api(`/api/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('已吊销'); loadSecurityTab(); }
 
@@ -5464,7 +5488,7 @@ function renderInviteDetail(inv) {
 
   document.getElementById('inv-detail-title').innerHTML = `🎟️ <code>${esc(inv.code)}</code>`;
   document.getElementById('inv-detail-actions').innerHTML = `
-    <button class="btn-sm" onclick="copyText('${esc(inv.code)}')">📋 复制邀请码</button>
+    <button class="btn-sm" onclick="copyText('${escJs(inv.code)}')">📋 复制邀请码</button>
     ${!isArch && !isExh ? `<button class="btn-primary btn-sm" onclick="copyInviteLink('${esc(inv.code)}')">🔗 复制注册链接</button>` : ''}
     <button class="btn-sm" onclick="toggleArchiveInvite('${esc(inv.id)}', ${!isArch})">${isArch ? '♻️ 取消归档' : '📦 归档'}</button>
   `;
@@ -5575,7 +5599,7 @@ function renderInvitesList() {
           <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(inv.note || '')}">${esc(inv.note || '-')}</td>
           <td class="actions-cell" onclick="event.stopPropagation()">
             <button class="btn-sm" onclick="openInviteDetail('${escJs(inv.id)}')">详情</button>
-            <button class="btn-sm" onclick="copyText('${esc(inv.code)}')">复制码</button>
+            <button class="btn-sm" onclick="copyText('${escJs(inv.code)}')">复制码</button>
             ${!isArch && !isExh ? `<button class="btn-sm" onclick="copyInviteLink('${esc(inv.code)}')">复制链接</button>` : ''}
             <button class="btn-sm" onclick="toggleArchiveInvite('${esc(inv.id)}', ${!isArch})">${isArch ? '取消归档' : '归档'}</button>
           </td>

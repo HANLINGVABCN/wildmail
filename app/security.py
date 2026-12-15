@@ -70,6 +70,18 @@ class SlidingWindowLimiter:
                 dead.append(k)
         for k in dead:
             self._hits.pop(k, None)
+        # Hard cap eviction when active keys still exceed max_keys (prevents repeated O(N) scans)
+        if len(self._hits) >= self._max_keys:
+            target = max(1, int(self._max_keys * 0.8))
+            overflow = len(self._hits) - target
+            oldest = sorted(self._hits.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)[:overflow]
+            for k, _ in oldest:
+                self._hits.pop(k, None)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+            self._last_gc = time.monotonic()
 
     def _prune_key_locked(self, bucket: str, key: str, now: float, window_sec: float) -> deque[float]:
         dq = self._hits[(bucket, key)]
@@ -173,3 +185,46 @@ def safe_attachment_media_type(ctype: Optional[str]) -> str:
     if not re.match(r"^[a-z0-9.+-]+/[a-z0-9.+-]+$", base):
         return "application/octet-stream"
     return base
+
+
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MAX_TOTAL_ATTACHMENTS_BYTES = 35 * 1024 * 1024
+MAX_ATTACHMENTS_COUNT = 20
+MAX_BLOB_DOWNLOAD_BYTES = 35 * 1024 * 1024
+
+_VALID_BLOB_ID_RE = re.compile(r"^[A-Za-z0-9._~-]{1,256}$")
+
+
+def validate_blob_id(blob_id: Optional[str]) -> str:
+    raw = (blob_id or "").strip()
+    if not raw or ".." in raw or not _VALID_BLOB_ID_RE.match(raw):
+        raise HTTPException(status_code=400, detail="无效的附件标识 (blobId)")
+    return raw
+
+
+async def read_upload_limited(
+    upload: object,
+    max_single: int = MAX_ATTACHMENT_BYTES,
+    remaining_total: int = MAX_TOTAL_ATTACHMENTS_BYTES,
+) -> bytes:
+    """Stream-read a FastAPI UploadFile in chunks with hard single-file and total size limits (HTTP 413)."""
+    chunks: list[bytes] = []
+    size = 0
+    limit = min(max_single, remaining_total)
+    while True:
+        chunk = await upload.read(65536)  # type: ignore[attr-defined]
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > limit:
+            if size > max_single:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"单个附件超过大小限制（最大 {max_single // (1024 * 1024)} MB）",
+                )
+            raise HTTPException(
+                status_code=413,
+                detail=f"附件总大小超过限制（最大 {MAX_TOTAL_ATTACHMENTS_BYTES // (1024 * 1024)} MB）",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)

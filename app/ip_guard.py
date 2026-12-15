@@ -27,6 +27,35 @@ VALID_IP_MODES = ("direct", "proxy", "cloudflare")
 
 DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16"
 
+# Official Cloudflare IPv4/IPv6 edge ranges (prevents CF-Connecting-IP spoofing on direct origin hits)
+_CLOUDFLARE_NETS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in (
+        "173.245.48.0/20",
+        "103.21.244.0/22",
+        "103.22.200.0/22",
+        "103.31.4.0/22",
+        "141.101.64.0/18",
+        "108.162.192.0/18",
+        "190.93.240.0/20",
+        "188.114.96.0/20",
+        "197.234.240.0/22",
+        "198.41.128.0/17",
+        "162.158.0.0/15",
+        "104.16.0.0/13",
+        "104.24.0.0/14",
+        "172.64.0.0/13",
+        "131.0.72.0/22",
+        "2400:cb00::/32",
+        "2606:4700::/32",
+        "2803:f800::/32",
+        "2405:b500::/32",
+        "2405:8100::/32",
+        "2a06:98c0::/29",
+        "2c0f:f248::/32",
+    )
+)
+
 DEFAULT_UA_KEYWORDS = (
     "modatscanner|zgrab|censys|shodan|nuclei|masscan|sqlmap|nikto|"
     "gobuster|dirbuster|wpscan|acunetix|nessus|openvas|ffuf|httpx"
@@ -163,7 +192,7 @@ def default_config() -> dict[str, Any]:
         "log_max_rows": 5000,
         "trust_loopback_exempt": True,
         "protect_private_ips": True,
-        "client_ip_mode": "direct",
+        "client_ip_mode": "proxy",
         "trusted_proxies": DEFAULT_TRUSTED_PROXIES,
         "escalate_repeat_offenders": True,
         "subnet_auto_ban_enabled": True,
@@ -225,12 +254,10 @@ def _is_loopback(ip_str: str) -> bool:
 def _ip_matches_entry(client_ip: str, entry: str) -> bool:
     if client_ip == entry:
         return True
-    if "/" not in entry:
-        return False
     try:
-        addr = ipaddress.ip_address(client_ip)
-        net = ipaddress.ip_network(entry, strict=False)
-        return addr in net
+        left = ipaddress.ip_network(client_ip, strict=False) if "/" in client_ip else ipaddress.ip_network(f"{ipaddress.ip_address(client_ip)}/{ipaddress.ip_address(client_ip).max_prefixlen}", strict=False)
+        right = ipaddress.ip_network(entry, strict=False) if "/" in entry else ipaddress.ip_network(f"{ipaddress.ip_address(entry)}/{ipaddress.ip_address(entry).max_prefixlen}", strict=False)
+        return left.version == right.version and left.overlaps(right)
     except ValueError:
         return False
 
@@ -421,38 +448,43 @@ class IPGuard:
                 return
 
             try:
-                conn = db.get_conn()
-                if logs_batch:
-                    conn.executemany(
-                        """
-                        INSERT INTO ip_access_logs
-                          (ip, method, path, status_code, event_type, username, user_agent, detail, latency_ms, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        logs_batch,
-                    )
-                if hits_batch:
-                    conn.executemany(
-                        "UPDATE ip_bans SET hit_count = hit_count + ? WHERE ip = ?",
-                        [(cnt, ip_k) for ip_k, cnt in hits_batch.items()],
-                    )
-                self._flushed_batches += 1
-                if logs_batch and (self._flushed_batches % 20 == 0 or len(logs_batch) >= 200):
-                    cutoff = int(time.time()) - retention_days * 86400
-                    conn.execute("DELETE FROM ip_access_logs WHERE created_at < ?", (cutoff,))
-                    conn.execute(
-                        """
-                        DELETE FROM ip_access_logs
-                        WHERE id NOT IN (
-                            SELECT id FROM ip_access_logs ORDER BY id DESC LIMIT ?
+                with db.db_conn() as conn:
+                    if logs_batch:
+                        conn.executemany(
+                            """
+                            INSERT INTO ip_access_logs
+                              (ip, method, path, status_code, event_type, username, user_agent, detail, latency_ms, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            logs_batch,
                         )
-                        """,
-                        (max_rows,),
-                    )
-                conn.commit()
-                conn.close()
+                    if hits_batch:
+                        conn.executemany(
+                            "UPDATE ip_bans SET hit_count = hit_count + ? WHERE ip = ?",
+                            [(cnt, ip_k) for ip_k, cnt in hits_batch.items()],
+                        )
+                    self._flushed_batches += 1
+                    if logs_batch and (self._flushed_batches % 20 == 0 or len(logs_batch) >= 200):
+                        cutoff = int(time.time()) - retention_days * 86400
+                        conn.execute("DELETE FROM ip_access_logs WHERE created_at < ?", (cutoff,))
+                        conn.execute(
+                            """
+                            DELETE FROM ip_access_logs
+                            WHERE id NOT IN (
+                                SELECT id FROM ip_access_logs ORDER BY id DESC LIMIT ?
+                            )
+                            """,
+                            (max_rows,),
+                        )
+                    conn.commit()
             except Exception:
-                pass
+                # Restore unsaved batch safely so transient SQLite contention never drops logs or hit counts
+                with self._lock:
+                    for item in reversed(logs_batch):
+                        if len(self._log_queue) < (self._log_queue.maxlen or 20000):
+                            self._log_queue.appendleft(item)
+                    for ip_k, cnt in hits_batch.items():
+                        self._pending_hits[ip_k] += cnt
 
     def reload(self) -> None:
         self.flush()
@@ -489,6 +521,17 @@ class IPGuard:
     def is_env_disabled(self) -> bool:
         return os.getenv("WILDMAIL_DISABLE_IP_BAN", "").strip().lower() in ("1", "true", "yes")
 
+    def is_trusted_proxy_peer(self, peer_ip: str) -> bool:
+        """True if direct TCP peer is in trusted_proxies and client_ip_mode is not direct."""
+        self._ensure_loaded()
+        peer_clean = _parse_valid_ip(peer_ip) or (peer_ip or "").strip()
+        with self._lock:
+            mode = self._config.get("client_ip_mode", "proxy")
+            proxy_nets = list(self._proxy_nets)
+        if mode == "direct":
+            return False
+        return _ip_in_networks(peer_clean, proxy_nets)
+
     def resolve_client_ip(self, request: Any) -> str:
         """Resolve real client IP safely according to client_ip_mode (direct / proxy / cloudflare)."""
         peer = (request.client.host if getattr(request, "client", None) else "") or ""
@@ -497,7 +540,7 @@ class IPGuard:
         try:
             self._ensure_loaded()
             with self._lock:
-                mode = self._config.get("client_ip_mode", "direct")
+                mode = self._config.get("client_ip_mode", "proxy")
                 proxy_nets = list(self._proxy_nets)
         except Exception:
             return peer_clean
@@ -505,28 +548,38 @@ class IPGuard:
         if mode == "direct":
             return peer_clean
 
-        # Only trust forwarding headers if direct TCP peer is in trusted_proxies
-        if not _ip_in_networks(peer_clean, proxy_nets):
-            return peer_clean
-
         headers = getattr(request, "headers", None) or {}
-        if mode == "cloudflare":
-            cf_ip = _parse_valid_ip(headers.get("cf-connecting-ip", ""))
-            if cf_ip:
-                return cf_ip
+        peer_is_cf = _ip_in_networks(peer_clean, list(_CLOUDFLARE_NETS))
+        peer_is_proxy = _ip_in_networks(peer_clean, proxy_nets)
+
+        if not peer_is_proxy and not (mode == "cloudflare" and peer_is_cf):
+            return peer_clean
 
         # Rightmost untrusted IP in X-Forwarded-For prevents client-side XFF header spoofing
         xff = (headers.get("x-forwarded-for") or "").strip()
-        if xff:
-            parts = [_parse_valid_ip(p) for p in xff.split(",")]
-            parts = [p for p in parts if p]
-            for cand in reversed(parts):
-                if not _ip_in_networks(cand, proxy_nets):
-                    return cand
-            if parts:
-                return parts[-1]
+        xff_parts = [_parse_valid_ip(p) for p in xff.split(",")] if xff else []
+        xff_parts = [p for p in xff_parts if p]
+        rightmost_untrusted = ""
+        for cand in reversed(xff_parts):
+            if not _ip_in_networks(cand, proxy_nets):
+                rightmost_untrusted = cand
+                break
+        if not rightmost_untrusted and xff_parts:
+            rightmost_untrusted = xff_parts[-1]
 
         xri = _parse_valid_ip(headers.get("x-real-ip", ""))
+
+        if mode == "cloudflare":
+            # Only trust CF-Connecting-IP when request actually arrived from a Cloudflare edge IP
+            # (either directly or via local reverse proxy whose upstream was a Cloudflare edge IP).
+            upstream_ip = peer_clean if peer_is_cf else (rightmost_untrusted or xri)
+            if upstream_ip and _ip_in_networks(upstream_ip, list(_CLOUDFLARE_NETS)):
+                cf_ip = _parse_valid_ip(headers.get("cf-connecting-ip", ""))
+                if cf_ip:
+                    return cf_ip
+
+        if rightmost_untrusted:
+            return rightmost_untrusted
         if xri:
             return xri
 
@@ -854,31 +907,40 @@ class IPGuard:
         return "\n".join(lines) + "\n"
 
     def clear_bans(self, mode: str = "expired") -> int:
+        return len(self.clear_bans_returning_ips(mode=mode))
+
+    def clear_bans_returning_ips(self, mode: str = "expired") -> list[str]:
         self._ensure_loaded()
         self.flush()
         now = int(time.time())
-        conn = db.get_conn()
-        if mode == "auto":
-            cur = conn.execute("DELETE FROM ip_bans WHERE source = 'auto'")
-        elif mode == "all":
-            cur = conn.execute("DELETE FROM ip_bans")
-        else:
-            cur = conn.execute("DELETE FROM ip_bans WHERE expires_at > 0 AND expires_at <= ?", (now,))
-        cnt = cur.rowcount
-        conn.commit()
-        conn.close()
-        self.reload()
-        return cnt
+        with db.db_conn() as conn:
+            if mode == "auto":
+                rows = conn.execute("SELECT ip FROM ip_bans WHERE source = 'auto'").fetchall()
+                conn.execute("DELETE FROM ip_bans WHERE source = 'auto'")
+            elif mode == "all":
+                rows = conn.execute("SELECT ip FROM ip_bans").fetchall()
+                conn.execute("DELETE FROM ip_bans")
+            else:
+                rows = conn.execute("SELECT ip FROM ip_bans WHERE expires_at > 0 AND expires_at <= ?", (now,)).fetchall()
+                conn.execute("DELETE FROM ip_bans WHERE expires_at > 0 AND expires_at <= ?", (now,))
+            conn.commit()
+        removed = [str(r["ip"]) for r in rows if r["ip"]]
+        with self._lock:
+            for ip_k in removed:
+                self._bans.pop(ip_k, None)
+        return removed
+
+    def sweep_expired_bans(self) -> list[str]:
+        """Remove expired temporary bans from memory & DB and return their IPs for Stalwart unblocking."""
+        return self.clear_bans_returning_ips(mode="expired")
 
     def list_bans(self) -> list[dict[str, Any]]:
         self._ensure_loaded()
         self.flush()
         now = int(time.time())
-        conn = db.get_conn()
-        rows = conn.execute("SELECT * FROM ip_bans ORDER BY created_at DESC").fetchall()
-        conn.close()
+        with db.db_conn() as conn:
+            rows = conn.execute("SELECT * FROM ip_bans ORDER BY created_at DESC").fetchall()
         res = []
-        active_map: dict[str, dict[str, Any]] = {}
         for r in rows:
             d = dict(r)
             is_active = (d["expires_at"] == 0) or (d["expires_at"] > now)
@@ -889,12 +951,8 @@ class IPGuard:
                 d["remaining_sec"] = max(1, d["expires_at"] - now)
             else:
                 d["remaining_sec"] = 0
-            if is_active:
-                active_map[d["ip"]] = d
             res.append(d)
         res.sort(key=lambda x: (0 if x["is_active"] else 1, -int(x.get("created_at") or 0)))
-        with self._lock:
-            self._bans = active_map
         return res
 
     def is_ip_currently_banned(self, client_ip: str) -> bool:
@@ -953,15 +1011,18 @@ class IPGuard:
 
     def list_whitelist(self) -> list[dict[str, Any]]:
         self._ensure_loaded()
-        conn = db.get_conn()
-        rows = conn.execute("SELECT * FROM ip_whitelist ORDER BY created_at DESC").fetchall()
-        conn.close()
-        res = [dict(r) for r in rows]
-        with self._lock:
-            self._whitelist = {d["ip"]: d for d in res}
-        return res
+        with db.db_conn() as conn:
+            rows = conn.execute("SELECT * FROM ip_whitelist ORDER BY created_at DESC").fetchall()
+        return [dict(r) for r in rows]
 
-    def classify_event(self, path: str, status_code: int, user_agent: str = "") -> str:
+    def classify_event(
+        self,
+        path: str,
+        status_code: int,
+        user_agent: str = "",
+        authenticated: bool = False,
+        sec_fetch_dest: str = "",
+    ) -> str:
         low_path = (path or "").lower()
         if status_code == 429:
             return "rate_limited"
@@ -971,8 +1032,12 @@ class IPGuard:
             return "2fa_fail"
         if (low_path.startswith("/api/v1/") or low_path.startswith("/mcp")) and status_code == 401:
             return "api_unauth"
-        if status_code in (400, 403, 404, 405) and (
-            any(frag in low_path for frag in PROBE_PATH_FRAGMENTS) or low_path == "/api/setup/admin"
+        is_subresource = (sec_fetch_dest or "").strip().lower() in ("image", "style", "font", "media", "audio", "video")
+        if (
+            not authenticated
+            and not is_subresource
+            and status_code in (400, 403, 404, 405)
+            and (any(frag in low_path for frag in PROBE_PATH_FRAGMENTS) or low_path == "/api/setup/admin")
         ):
             return "probe_trap"
         if status_code == 404:
@@ -1049,6 +1114,11 @@ class IPGuard:
                         dead.append(k)
                 for k in dead:
                     self._rule_hits.pop(k, None)
+                if len(self._rule_hits) > 10000:
+                    overflow = len(self._rule_hits) - 8000
+                    oldest = sorted(self._rule_hits.items(), key=lambda kv: kv[1][-1] if kv[1] else 0.0)[:overflow]
+                    for k, _ in oldest:
+                        self._rule_hits.pop(k, None)
 
             for rule in self._config.get("rules", []):
                 if not rule.get("enabled", True):

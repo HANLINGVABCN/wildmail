@@ -245,6 +245,10 @@ if [ "$DEPLOY_MODE" = "2" ]; then
       if [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null || true)" ]; then
         TMP_CLONE="$(mktemp -d)"
         git clone --depth 1 "$REPO_URL" "$TMP_CLONE"
+        # Preserve existing docker-compose.yml (and its secrets/keys) until user confirms update
+        if [ -f "$INSTALL_DIR/docker-compose.yml" ]; then
+          rm -f "$TMP_CLONE/docker-compose.yml"
+        fi
         cp -rf "$TMP_CLONE"/. "$INSTALL_DIR"/
         rm -rf "$TMP_CLONE"
       else
@@ -420,7 +424,9 @@ if [ "$NEED_WRITE_COMPOSE" = "1" ]; then
     ENV_RECOVERY="      STALWART_RECOVERY_ADMIN: $(yaml_escape "admin:${INTERNAL_PASS}")"
   fi
 
-  cat > "$INSTALL_DIR/docker-compose.yml" <<EOF
+  (
+    umask 077
+    cat > "$INSTALL_DIR/docker-compose.yml" <<EOF
 services:
   unbound:
     image: klutchell/unbound:latest
@@ -443,7 +449,7 @@ ${ENV_RECOVERY}
       - "587:587"
       - "143:143"
       - "993:993"
-      - "4190:4190"
+      - "127.0.0.1:4190:4190"
     volumes:
       - stalwart-etc:/etc/stalwart
       - stalwart-var:/var/lib/stalwart
@@ -478,7 +484,7 @@ networks:
   wildmail-net:
     driver: bridge
 EOF
-
+  )
   chmod 600 "$INSTALL_DIR/docker-compose.yml"
   ok "已写入配置文件：$INSTALL_DIR/docker-compose.yml（权限 600）"
 fi

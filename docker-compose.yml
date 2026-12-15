@@ -22,7 +22,8 @@ services:
       - "587:587"
       - "143:143"
       - "993:993"
-      - "4190:4190"
+      # ManageSieve 默认仅监听本机，避免公网暴露；如确需外部客户端管理 Sieve 规则可改为 "4190:4190"
+      - "127.0.0.1:4190:4190"
     volumes:
       - stalwart-etc:/etc/stalwart
       - stalwart-var:/var/lib/stalwart

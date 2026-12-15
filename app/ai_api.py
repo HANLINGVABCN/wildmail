@@ -33,6 +33,16 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 import db
+from security import (
+    MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS_COUNT,
+    MAX_TOTAL_ATTACHMENTS_BYTES,
+    build_content_disposition,
+    read_upload_limited,
+    safe_attachment_media_type,
+    sanitize_download_filename,
+    validate_blob_id,
+)
 from stalwart import StalwartClient, StalwartError
 
 
@@ -430,16 +440,31 @@ async def _find_message_across_mailboxes(
     async def _try_mb(mb: dict[str, Any]) -> Optional[tuple[dict[str, Any], dict[str, Any]]]:
         pwd = db.decrypt_str(mb["password_enc"])
         try:
-            msg = await stalwart.get_message_detail(mb["email"], pwd, msg_id, mark_seen=mark_seen)
+            # Always peek with mark_seen=False across mailboxes to avoid mutating unrelated mailboxes
+            msg = await stalwart.get_message_detail(mb["email"], pwd, msg_id, mark_seen=False)
             return mb, msg
         except Exception:
             return None
 
     results = await asyncio.gather(*[_try_mb(mb) for mb in all_mbs])
-    for r in results:
-        if r is not None:
-            return r
-    raise HTTPException(status_code=404, detail=f"在所有托管域名邮箱中均未找到邮件 {msg_id}")
+    matches = [r for r in results if r is not None]
+    if not matches:
+        raise HTTPException(status_code=404, detail=f"在所有托管域名邮箱中均未找到邮件 {msg_id}")
+    if len(matches) > 1:
+        matched_addrs = ", ".join(m["email"] for m, _ in matches[:5])
+        raise HTTPException(
+            status_code=409,
+            detail=f"多个邮箱均存在邮件 ID {msg_id}（{matched_addrs}），请显式指定 mailbox_email",
+        )
+    mb, msg = matches[0]
+    if mark_seen and not (msg.get("keywords") or {}).get("$seen"):
+        try:
+            pwd = db.decrypt_str(mb["password_enc"])
+            await stalwart.update_message(mb["email"], pwd, msg_id, seen=True)
+            msg.setdefault("keywords", {})["$seen"] = True
+        except Exception:
+            pass
+    return mb, msg
 
 
 class AttachmentB64(BaseModel):
@@ -477,7 +502,11 @@ class ApiMsgActionReq(BaseModel):
     destroy: bool = False
 
 
-async def _execute_send_mail(stalwart: StalwartClient, req: ApiSendReq) -> dict[str, Any]:
+async def _execute_send_mail(
+    stalwart: StalwartClient,
+    req: ApiSendReq,
+    raw_attachments: Optional[list[tuple[str, bytes, str]]] = None,
+) -> dict[str, Any]:
     to_list = _normalize_addr_list(req.to)
     if not to_list:
         raise HTTPException(status_code=400, detail="至少需要一个有效收件人 (to)")
@@ -494,13 +523,21 @@ async def _execute_send_mail(stalwart: StalwartClient, req: ApiSendReq) -> dict[
     )
     pwd = db.decrypt_str(mb["password_enc"])
 
-    atts: list[tuple[str, bytes, str]] = []
+    atts: list[tuple[str, bytes, str]] = list(raw_attachments or [])
+    total_bytes = sum(len(item[1]) for item in atts)
+    if len(atts) + len(req.attachments or []) > MAX_ATTACHMENTS_COUNT:
+        raise HTTPException(status_code=413, detail=f"单封邮件最多允许携带 {MAX_ATTACHMENTS_COUNT} 个附件")
     for a in req.attachments or []:
-        fname = (a.filename or "").strip() or "attachment"
+        fname = sanitize_download_filename(a.filename)
         ctype = (a.content_type or "").strip() or (mimetypes.guess_type(fname)[0] or "application/octet-stream")
         if a.content_base64:
+            if len(a.content_base64) > ((MAX_ATTACHMENT_BYTES * 4) // 3 + 16):
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"附件 {fname} 超过单文件大小限制（最大 {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB）",
+                )
             try:
-                raw = base64.b64decode(a.content_base64)
+                raw = base64.b64decode(a.content_base64, validate=True)
             except Exception:
                 raise HTTPException(status_code=400, detail=f"附件 {fname} 的 base64 编码无效")
         elif a.content_text != "":
@@ -509,6 +546,17 @@ async def _execute_send_mail(stalwart: StalwartClient, req: ApiSendReq) -> dict[
                 ctype = mimetypes.guess_type(fname)[0] or "text/plain; charset=utf-8"
         else:
             raise HTTPException(status_code=400, detail=f"附件 {fname} 缺少 content_base64 或 content_text")
+        if len(raw) > MAX_ATTACHMENT_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"附件 {fname} 超过单文件大小限制（最大 {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB）",
+            )
+        total_bytes += len(raw)
+        if total_bytes > MAX_TOTAL_ATTACHMENTS_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"附件总大小超过限制（最大 {MAX_TOTAL_ATTACHMENTS_BYTES // (1024 * 1024)} MB）",
+            )
         atts.append((fname, raw, ctype))
 
     try:
@@ -532,7 +580,8 @@ async def _execute_send_mail(stalwart: StalwartClient, req: ApiSendReq) -> dict[
         res["auth_mailbox"] = mb["email"]
         return res
     except StalwartError as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        code = 400 if "邮件头" in str(e) else 500
+        raise HTTPException(status_code=code, detail=str(e))
 
 
 async def _execute_latest_code(
@@ -760,22 +809,21 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
             def _fbool(key: str) -> bool:
                 return _fstr(key).strip().lower() in ("1", "true", "yes", "on")
 
-            raw_atts: list[AttachmentB64] = []
+            raw_atts: list[tuple[str, bytes, str]] = []
+            total_read = 0
             for field_name in ("files", "file", "attachments", "attachment"):
                 for item in form.getlist(field_name):
                     if hasattr(item, "read") and hasattr(item, "filename"):
-                        raw = await item.read()
-                        fname = (getattr(item, "filename", None) or "").strip() or "attachment"
+                        if len(raw_atts) >= MAX_ATTACHMENTS_COUNT:
+                            raise HTTPException(status_code=413, detail=f"单封邮件最多允许携带 {MAX_ATTACHMENTS_COUNT} 个附件")
+                        remaining = MAX_TOTAL_ATTACHMENTS_BYTES - total_read
+                        raw = await read_upload_limited(item, MAX_ATTACHMENT_BYTES, remaining)
+                        total_read += len(raw)
+                        fname = sanitize_download_filename(getattr(item, "filename", None))
                         mime = (getattr(item, "content_type", None) or "").strip() or (
                             mimetypes.guess_type(fname)[0] or "application/octet-stream"
                         )
-                        raw_atts.append(
-                            AttachmentB64(
-                                filename=fname,
-                                content_type=mime,
-                                content_base64=base64.b64encode(raw).decode("ascii"),
-                            )
-                        )
+                        raw_atts.append((fname, raw, mime))
             req = ApiSendReq(
                 from_addr=_fstr("from_addr") or _fstr("from"),
                 prefix=_fstr("prefix"),
@@ -791,8 +839,9 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
                 body_html=_fstr("body_html") or _fstr("html"),
                 in_reply_to=_fstr("in_reply_to"),
                 references=_fstr("references"),
-                attachments=raw_atts,
+                attachments=[],
             )
+            return await _execute_send_mail(stalwart, req, raw_attachments=raw_atts)
         else:
             try:
                 body = await request.json()
@@ -892,20 +941,25 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
         mailbox_email: str = "",
         tok: dict = Depends(require_api_token),
     ) -> Response:
+        safe_blob = validate_blob_id(blob_id)
         mb, msg = await _find_message_across_mailboxes(stalwart, msg_id, mailbox_email=mailbox_email, mark_seen=False)
-        att = next((a for a in (msg.get("attachments") or []) if a.get("blobId") == blob_id), None)
+        att = next((a for a in (msg.get("attachments") or []) if a.get("blobId") == safe_blob), None)
         if not att:
-            raise HTTPException(status_code=404, detail=f"邮件 {msg_id} 中未找到附件 {blob_id}")
-        fname = (att.get("name") or "attachment").strip() or "attachment"
+            raise HTTPException(status_code=404, detail=f"邮件 {msg_id} 中未找到附件 {safe_blob}")
+        fname = sanitize_download_filename(att.get("name"))
         ctype = (att.get("type") or "").strip() or (mimetypes.guess_type(fname)[0] or "application/octet-stream")
         pwd = db.decrypt_str(mb["password_enc"])
-        raw, real_ct = await stalwart.download_blob(mb["email"], pwd, blob_id, name=fname, content_type=ctype)
-        from urllib.parse import quote
-        disp = f"attachment; filename*=UTF-8''{quote(fname)}"
+        try:
+            raw, real_ct = await stalwart.download_blob(mb["email"], pwd, safe_blob, name=fname, content_type=ctype)
+        except StalwartError as e:
+            if "超过下载上限" in str(e):
+                raise HTTPException(status_code=413, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e))
+        safe_mime = safe_attachment_media_type(real_ct or ctype)
         return Response(
             content=raw,
-            media_type=real_ct or ctype,
-            headers={"Content-Disposition": disp, "X-Content-Type-Options": "nosniff"},
+            media_type=safe_mime,
+            headers={"Content-Disposition": build_content_disposition(fname), "X-Content-Type-Options": "nosniff"},
         )
 
     @router.post("/api/v1/mail/messages/{msg_id}/action", tags=["WildMail AI API"])
@@ -1001,7 +1055,12 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
                 "extracted_codes": codes,
                 "extracted_links": links,
                 "attachments": [
-                    {"name": a.get("name"), "size": a.get("size"), "type": a.get("type")}
+                    {
+                        "blobId": a.get("blobId"),
+                        "name": a.get("name"),
+                        "size": a.get("size"),
+                        "type": a.get("type"),
+                    }
                     for a in (msg.get("attachments") or [])
                 ],
             }
@@ -1039,8 +1098,8 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
 
         if name == "wildmail_download_attachment":
             msg_id = str(args.get("msg_id") or "").strip()
-            blob_id = str(args.get("blob_id") or "").strip()
-            if not msg_id or not blob_id:
+            blob_id = validate_blob_id(str(args.get("blob_id") or ""))
+            if not msg_id:
                 raise HTTPException(status_code=400, detail="缺少 msg_id 或 blob_id")
             mb, msg = await _find_message_across_mailboxes(
                 stalwart, msg_id, mailbox_email=args.get("mailbox_email") or "", mark_seen=False
@@ -1048,10 +1107,17 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
             att = next((a for a in (msg.get("attachments") or []) if a.get("blobId") == blob_id), None)
             if not att:
                 raise HTTPException(status_code=404, detail=f"邮件 {msg_id} 中未找到附件 {blob_id}")
-            fname = (att.get("name") or "attachment").strip() or "attachment"
+            fname = sanitize_download_filename(att.get("name"))
             ctype = (att.get("type") or "").strip() or (mimetypes.guess_type(fname)[0] or "application/octet-stream")
             pwd = db.decrypt_str(mb["password_enc"])
-            raw, real_ct = await stalwart.download_blob(mb["email"], pwd, blob_id, name=fname, content_type=ctype)
+            try:
+                raw, real_ct = await stalwart.download_blob(
+                    mb["email"], pwd, blob_id, name=fname, content_type=ctype, max_bytes=8 * 1024 * 1024
+                )
+            except StalwartError as e:
+                if "超过下载上限" in str(e):
+                    raise HTTPException(status_code=413, detail="附件超过 MCP 8MB 返回限制，请改用 REST /api/v1/mail/messages/{msg_id}/attachments/{blob_id} 下载")
+                raise HTTPException(status_code=500, detail=str(e))
             if len(raw) > 8 * 1024 * 1024:
                 raise HTTPException(status_code=413, detail="附件超过 MCP 8MB 返回限制，请改用 REST /api/v1/mail/messages/{msg_id}/attachments/{blob_id} 下载")
             out_att: dict[str, Any] = {
@@ -1153,11 +1219,21 @@ def build_ai_router(stalwart: StalwartClient) -> APIRouter:
             }
 
         if isinstance(body, list):
+            if not body or len(body) > 20 or any(not isinstance(item, dict) for item in body):
+                return JSONResponse(
+                    status_code=400,
+                    content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: batch must contain 1-20 JSON-RPC objects"}},
+                )
             outs = [r for r in await asyncio.gather(*[_handle_one(item) for item in body]) if r is not None]
             if not outs:
                 return Response(status_code=202)
             return JSONResponse(content=outs)
 
+        if not isinstance(body, dict):
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: body must be a JSON-RPC object"}},
+            )
         out = await _handle_one(body)
         if out is None:
             return Response(status_code=202)

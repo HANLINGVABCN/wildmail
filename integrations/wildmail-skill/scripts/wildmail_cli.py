@@ -45,6 +45,13 @@ def _cfg() -> tuple[str, str]:
     if not base or not tok:
         print("Error: please set WILDMAIL_URL and WILDMAIL_TOKEN environment variables.", file=sys.stderr)
         sys.exit(2)
+    parsed = urllib.parse.urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        print("Error: WILDMAIL_URL must start with http:// or https:// and include a valid host.", file=sys.stderr)
+        sys.exit(2)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"):
+        print("Warning: sending Bearer API token over unencrypted HTTP; use https:// in production.", file=sys.stderr)
     return base, tok
 
 
